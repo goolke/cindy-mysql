@@ -1,0 +1,41 @@
+body { margin: 0; padding: 12px 14px 14px; font-size: 13px; line-height: 1.5; }
+h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.block { padding: 10px 0 12px; border-bottom: 1px solid var(--border-default, rgba(128,128,128,.25)); }
+.block:first-child { padding-top: 0; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; opacity: .92; }
+.field.wide { grid-column: 1 / -1; }
+@media (max-width: 420px) { .grid { grid-template-columns: 1fr; } }
+input, select, textarea {
+  font: inherit; color: inherit; padding: 6px 8px; border-radius: 6px;
+  background: var(--surface, transparent);
+  border: 1px solid var(--border-default, rgba(128,128,128,.35));
+  min-width: 0;
+}
+input:focus, select:focus, textarea:focus { outline: 2px solid rgba(80,140,255,.45); outline-offset: 0; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.row input { flex: 1 1 180px; }
+.actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+button {
+  font: inherit; color: inherit; cursor: pointer; padding: 6px 12px; border-radius: 6px;
+  background: transparent; border: 1px solid var(--border-default, rgba(128,128,128,.35));
+}
+button:hover { background: rgba(128,128,128,.12); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { border-color: rgba(80,140,255,.6); }
+.muted { margin: 0 0 6px; font-size: 12px; opacity: .7; }
+.tip { margin-top: 12px; }
+.status { font-size: 12px; }
+.status.ok { color: #2f9e5b; }
+.status.err { color: #d9534f; }
+.pw-state { font-size: 12px; }
+.pw-state.saved::before { content: "● "; color: #2f9e5b; }
+.pw-state.missing::before { content: "● "; color: #d9a23f; }
+.result {
+  margin: 8px 0 0; padding: 8px 10px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all;
+  border: 1px solid var(--border-default, rgba(128,128,128,.25)); background: rgba(128,128,128,.08);
+}
+.hint { font-size: 11px; opacity: .65; }
+textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+code { font-size: 11px; }
+.subhead { margin: 12px 0 4px; font-size: 12px; font-weight: 600; }

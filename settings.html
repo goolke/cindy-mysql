@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+  <section class="block">
+    <h3>连接信息</h3>
+    <div class="grid">
+      <label class="field wide">主机地址
+        <input id="host" placeholder="例如 127.0.0.1 或 db.example.com" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">端口
+        <input id="port" inputmode="numeric" placeholder="3306" autocomplete="off">
+      </label>
+      <label class="field">用户名
+        <input id="user" placeholder="建议用单独的账号" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">数据库名
+        <input id="database" placeholder="例如 app_db" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field wide">加密连接（TLS）
+        <select id="ssl">
+          <option value="off">不加密</option>
+          <option value="no-verify">加密但不校验证书（有被冒充的风险）</option>
+          <option value="verify">加密并校验证书（证书须由公共机构签发）</option>
+        </select>
+        <span class="hint">加密前提是服务器已开启 SSL，没开的话选了加密会连不上。「加密但不校验证书」能防偷听，但防不了有人冒充服务器骗取密码；不能校验证书时，更稳妥的是「不加密」并在下面填服务器公钥。</span>
+      </label>
+      <label class="field wide">服务器公钥（可选，只在不加密连接 MySQL 8 时需要）
+        <textarea id="serverPublicKey" rows="2" placeholder="-----BEGIN PUBLIC KEY-----" spellcheck="false"></textarea>
+        <span class="hint">如果测试连接提示需要服务器公钥，在数据库上执行 SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'，把结果整段粘贴到这里。公钥不是秘密。</span>
+      </label>
+    </div>
+    <div class="actions">
+      <button id="saveConn" class="primary">保存连接信息</button>
+      <span id="connStatus" class="status" role="status"></span>
+    </div>
+  </section>
+
+  <section class="block">
+    <h3>密码</h3>
+    <p class="muted">密码直接交给 Cindy 加密保险库，保存后这里和 AI 都读不回原文，只在连接数据库的那一刻交给本地连接进程。</p>
+    <div id="pwState" class="pw-state">读取中…</div>
+    <div class="row">
+      <input id="password" type="password" placeholder="输入新密码" autocomplete="new-password">
+      <button id="savePw" class="primary">保存密码</button>
+      <button id="clearPw">清除</button>
+    </div>
+    <span id="pwStatus" class="status" role="status"></span>
+  </section>
+
+  <section class="block">
+    <h3>加密字段</h3>
+    <p class="muted">库里用 <code>TO_BASE64(AES_ENCRYPT(明文, 密钥))</code> 加密的字段，填在这里后会在本机自动解密再交给 AI。密钥不会拼进 SQL，AI 和对话都看不到。</p>
+    <p class="muted">注意：AI 能同时看到明文和密文，密钥如果是短口令可能被离线猜出，应使用足够长的随机密钥。业务 SQL 里如果写着密钥原文，请给 AI 用单独的账号，让它看不到其它连接的 SQL 和日志。</p>
+    <label class="field">需要解密的字段（每行一个，写成「表名.字段名」）
+      <textarea id="encCols" rows="3" placeholder="mobile_encrypt.mobile_aes" spellcheck="false"></textarea>
+    </label>
+    <label class="field">密文的 Base64 格式
+      <select id="b64Style">
+        <option value="mysql">MySQL TO_BASE64 格式（每 76 字符换行，默认）</option>
+        <option value="plain">不换行（应用程序里做的 Base64）</option>
+      </select>
+      <span class="hint">只影响“按加密字段筛选或写入”时插件生成的密文；解密两种都认。点「测试解密」会根据库里的数据提示该选哪种。</span>
+    </label>
+    <div class="actions">
+      <button id="saveEnc" class="primary">保存字段列表</button>
+      <span id="encStatus" class="status" role="status"></span>
+    </div>
+    <div class="subhead">字段解密密钥</div>
+    <div id="keyState" class="pw-state">读取中…</div>
+    <div class="row">
+      <input id="fieldKey" type="password" placeholder="输入 AES 密钥" autocomplete="new-password">
+      <button id="saveKey" class="primary">保存密钥</button>
+      <button id="clearKey">清除</button>
+    </div>
+    <span id="keyStatus" class="status" role="status"></span>
+    <div class="actions">
+      <button id="testDec">测试解密</button>
+      <span id="testDecStatus" class="status" role="status"></span>
+    </div>
+    <pre id="testDecResult" class="result" hidden></pre>
+  </section>
+
+  <section class="block">
+    <h3>测试连接</h3>
+    <div class="actions">
+      <button id="test">测试连接</button>
+      <span id="testStatus" class="status" role="status"></span>
+    </div>
+    <pre id="testResult" class="result" hidden></pre>
+  </section>
+
+  <p class="muted tip">建议：给 AI 单独建一个 MySQL 账号，只授予需要的库和表的权限，不要用 root。修改数据和导出文件是否需要确认，跟随任务的权限设置。</p>
+
+  <script src="/settings.js"></script>
+</body>
+</html>

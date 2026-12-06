@@ -1,0 +1,237 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.150",
+  "id": "mysql-vault",
+  "name": "MySQL",
+  "icon": "assets/icon.png",
+  "description": "让 AI 查询、修改和导出 MySQL 数据库，支持自动解密 AES 加密字段。数据库密码和字段密钥由 Cindy 加密保管，不会出现在对话里。",
+  "whenToUse": "需要查询、统计、分析 MySQL 数据库里的数据，查看表结构，新增、更新、删除记录，修改表结构，或把查询结果导出成文件给 pandas 等脚本分析时找我",
+  "version": "1.6.1",
+  "releaseNotes": "插件名称改为 MySQL，并换上新图标。功能没有变化。",
+  "entry": "main.js",
+  "command": "mysql",
+  "settingsHtml": "settings.html",
+  "tools": [
+    {
+      "name": "mysql_ping",
+      "description": "测试数据库连接。返回服务器地址、MySQL 版本、当前数据库、登录账号和该账号的权限（GRANTS）。连接失败时返回原因和排查建议。",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "mysql_schema",
+      "description": "查看数据库结构。不传 table 时返回当前库所有表（类型、引擎、估算行数、注释）；传 table 时返回该表的字段（类型、可空、主键、默认值、注释）和索引。写 SQL 前先用它确认真实的表名和字段名。 配置为加密字段的列会标 encrypted:true，查询时自动解密。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "description": "表名；省略则列出全部表"
+          }
+        }
+      }
+    },
+    {
+      "name": "mysql_query",
+      "description": "执行一条只读 SQL（SELECT / SHOW / DESCRIBE / EXPLAIN / WITH），在只读事务中运行，任何写入都会被拒绝。返回 columns 和 rows（二维数组）；结果超过行数或大小上限时 truncated=true 并说明。用户配置的加密字段会自动解密后返回（列在 decryptedColumns），直接 SELECT 原字段即可（可以起别名，但套在函数、派生子查询或 UNION 里就识别不到了），不要在 SQL 里写 AES_DECRYPT / AES_ENCRYPT——你拿不到密钥。按加密字段筛选用 encrypt_params。统计类问题优先用 COUNT / SUM / GROUP BY 在库里算好。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sql": {
+            "type": "string",
+            "description": "一条只读 SQL，不要拼接用户输入的值，用 ? 占位并放进 params"
+          },
+          "params": {
+            "type": "array",
+            "description": "按顺序对应 SQL 里 ? 占位符的值",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "max_rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "最多返回多少行，默认 100，上限 1000"
+          },
+          "encrypt_params": {
+            "type": "array",
+            "description": "params 里需要先用字段密钥加密（等同 TO_BASE64(AES_ENCRYPT(值, 密钥))）再绑定的下标，从 0 开始。用于按加密字段筛选或写入加密字段，例如 WHERE mobile_aes = ? 配 params:[\"13812345678\"]、encrypt_params:[0]",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "sql"
+        ]
+      }
+    },
+    {
+      "name": "mysql_execute",
+      "description": "执行一条会修改数据库的 SQL（INSERT / UPDATE / DELETE / REPLACE / CREATE / ALTER / DROP 等），立即生效（自动提交）。返回 affectedRows、changedRows、insertId。写入或按条件匹配加密字段时，把明文放进 params 并用 encrypt_params 标出下标，插件会用字段密钥加密，不要在 SQL 里写 AES_ENCRYPT。UPDATE / DELETE 前先用 mysql_query 以相同 WHERE 条件 COUNT 影响行数，并在回复里说明改了多少行；不带 WHERE 的 UPDATE / DELETE 以及 DROP / TRUNCATE 只在用户或任务指令明确要求时执行。不允许账号和权限管理语句（ALTER/CREATE USER、SET PASSWORD、GRANT、REVOKE 等）。返回 MYSQL_UNKNOWN_OUTCOME 时修改可能已执行，先查询确认再决定是否重试。只查数据请用 mysql_query。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sql": {
+            "type": "string",
+            "description": "一条会修改数据的 SQL，值用 ? 占位并放进 params"
+          },
+          "params": {
+            "type": "array",
+            "description": "按顺序对应 SQL 里 ? 占位符的值",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "encrypt_params": {
+            "type": "array",
+            "description": "params 里需要先用字段密钥加密（等同 TO_BASE64(AES_ENCRYPT(值, 密钥))）再绑定的下标，从 0 开始。用于按加密字段筛选或写入加密字段，例如 WHERE mobile_aes = ? 配 params:[\"13812345678\"]、encrypt_params:[0]",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "sql"
+        ]
+      }
+    },
+    {
+      "name": "mysql_export",
+      "description": "把一条只读 SQL 的全部结果导出为 CSV 文件，写入当前任务工作目录下的 exports/ 文件夹（自动建目录并放一个忽略全部内容的 .gitignore；同名不覆盖，自动加序号）。数据边查边写，不经过对话、不受 mysql_query 的行数限制，单次最长约 15 分钟、最多 2000 万行。只返回文件路径、行数、字段类型和一段可直接运行的 pandas 读取代码。需要用 pandas 做复杂分析、画图或处理大量明细时用它，然后在本机运行脚本读取该文件，只打印需要的统计结果；不要把整份文件内容读进对话。加密字段默认导出为明文，用完应提醒用户删除文件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sql": {
+            "type": "string",
+            "description": "一条只读 SQL（SELECT / WITH 等），值用 ? 占位并放进 params"
+          },
+          "params": {
+            "type": "array",
+            "description": "按顺序对应 SQL 里 ? 占位符的值",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "encrypt_params": {
+            "type": "array",
+            "description": "params 里需要先用字段密钥加密（等同 TO_BASE64(AES_ENCRYPT(值, 密钥))）再绑定的下标，从 0 开始。用于按加密字段筛选或写入加密字段，例如 WHERE mobile_aes = ? 配 params:[\"13812345678\"]、encrypt_params:[0]",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "file_name": {
+            "type": "string",
+            "description": "文件名（不含路径），例如 users_2026_11；省略则按时间自动命名"
+          },
+          "encrypted_fields": {
+            "type": "string",
+            "enum": [
+              "plain",
+              "masked",
+              "cipher"
+            ],
+            "description": "加密字段怎么写进文件：plain 明文（默认）、masked 打码（如 138******78）、cipher 保持密文。只需要精确去重或关联时用 cipher"
+          },
+          "excel_bom": {
+            "type": "boolean",
+            "description": "仅当用户要用 Excel 直接打开时传 true（加 UTF-8 BOM 防止中文乱码）；给 pandas 用不要传"
+          }
+        },
+        "required": [
+          "sql"
+        ]
+      }
+    }
+  ],
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 120,
+    "secretBindings": [
+      {
+        "key": "db_password",
+        "label": "MySQL 密码",
+        "hint": "数据库账号的密码。只存进 Cindy 加密保险库，AI 和对话都看不到。",
+        "methods": [
+          "db/ping",
+          "db/schema",
+          "db/query",
+          "db/execute",
+          "db/export",
+          "db/query-enc",
+          "db/execute-enc",
+          "db/export-enc",
+          "db/decrypt-check"
+        ]
+      },
+      {
+        "key": "field_key",
+        "label": "字段解密密钥",
+        "hint": "加密字段用的 AES 密钥（AES_ENCRYPT / AES_DECRYPT 里的那串）。只存进 Cindy 加密保险库，只在本机解密时使用，不会拼进 SQL，AI 和对话都看不到。",
+        "methods": [
+          "db/query-enc",
+          "db/execute-enc",
+          "db/export-enc",
+          "db/decrypt-check"
+        ]
+      }
+    ]
+  },
+  "setup": {
+    "requires": [
+      {
+        "anyOf": [
+          {
+            "kv": "host",
+            "label": "MySQL 主机地址"
+          }
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "kv": "user",
+            "label": "MySQL 用户名"
+          }
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "kv": "database",
+            "label": "数据库名"
+          }
+        ]
+      },
+      {
+        "anyOf": [
+          "secret:db_password"
+        ]
+      }
+    ]
+  },
+  "sessionContext": true
+}

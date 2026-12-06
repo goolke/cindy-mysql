@@ -1,0 +1,1127 @@
+'use strict';
+// MySQL 连接进程（JSON-RPC over stdio）。
+// 数据库密码和字段解密密钥只从宿主注入的 request.cindy.secrets 读取：每次请求现用现取，
+// 不缓存、不落盘、不写日志。秘密从设计上不进入任何返回值：不拼进 SQL、不放进结果，
+// 也不在输出里做“发现原文就替换”的事后过滤（那种过滤会变成可被利用的猜测预言机）。
+// 修改后执行 `npm run build` 重新生成 node/worker.cjs。
+
+const readline = require('node:readline');
+const nodeCrypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const mysql = require('mysql2');
+
+const PASSWORD_SECRET = 'db_password';
+const FIELD_KEY_SECRET = 'field_key';
+const CONNECT_TIMEOUT_MS = 10000;
+const READ_TIMEOUT_MS = 30000;
+const WRITE_TIMEOUT_MS = 60000;
+const DEFAULT_MAX_ROWS = 100;
+const HARD_MAX_ROWS = 1000;
+const MAX_CELL_CHARS = 2000;
+const MAX_RESULT_BYTES = 200 * 1024; // 返回给 AI 的结果上限
+const MAX_REPLY_BYTES = 900 * 1024; // stdout 单行上限 1MB，留余量
+const MAX_SQL_CHARS = 100000;
+const UNSIGNED_FLAG = 32;
+
+function reply(message) {
+  let line = JSON.stringify(message);
+  if (Buffer.byteLength(line) > MAX_REPLY_BYTES && message.id !== undefined) {
+    line = JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      error: { code: -32000, message: '结果太大，无法返回。请减少列数、缩短列别名或加 LIMIT；大量数据请用 mysql_export 导出文件。', data: { errorCode: 'RESULT_TOO_LARGE' } },
+    });
+  }
+  process.stdout.write(line + '\n');
+}
+
+class UserError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.userCode = code || 'BAD_REQUEST';
+  }
+}
+
+// ---------- 连接参数与凭证 ----------
+
+// 加密字段配置：每项 "表名.字段名" 或 "字段名"（当前库任意表的同名字段）。
+function parseEncryptedColumns(list) {
+  if (!Array.isArray(list)) return [];
+  const rules = [];
+  for (const raw of list.slice(0, 50)) {
+    const s = String(raw || '').trim().replace(/`/g, '');
+    if (!s) continue;
+    const parts = s.split('.');
+    if (parts.length === 1) rules.push({ table: null, column: parts[0].toLowerCase() });
+    else if (parts.length === 2) rules.push({ table: parts[0].toLowerCase(), column: parts[1].toLowerCase() });
+  }
+  return rules;
+}
+
+function readConnParams(params) {
+  const c = (params && params.conn) || {};
+  const host = String(c.host || '').trim();
+  const user = String(c.user || '').trim();
+  const database = String(c.database || '').trim();
+  const port = c.port === undefined || c.port === '' ? 3306 : Number(c.port);
+  if (!host || !user || !database) {
+    throw new UserError('还没填完连接信息：请在 Cindy 插件页打开「MySQL」的设置，填写主机、用户名和数据库名。', 'NOT_CONFIGURED');
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new UserError('端口无效：请在插件设置里填写 1–65535 之间的端口（MySQL 默认 3306）。', 'NOT_CONFIGURED');
+  }
+  const sslMode = ['off', 'verify', 'no-verify'].includes(c.ssl) ? c.ssl : 'off';
+  const serverPublicKey = typeof c.serverPublicKey === 'string' && c.serverPublicKey.includes('BEGIN PUBLIC KEY')
+    ? c.serverPublicKey.trim() : '';
+  const b64Style = c.base64Style === 'plain' ? 'plain' : 'mysql';
+  return { host, port, user, database, sslMode, serverPublicKey, b64Style, encrypted: parseEncryptedColumns(c.encryptedColumns) };
+}
+
+function secretOf(request, key) {
+  const secrets = request && request.cindy && request.cindy.secrets;
+  const value = secrets && secrets[key];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function readPassword(request) {
+  const value = secretOf(request, PASSWORD_SECRET);
+  if (!value) {
+    throw new UserError('还没有保存数据库密码：请在插件设置里填写密码（密码只存进 Cindy 加密保险库，不会出现在对话里）。', 'NOT_CONFIGURED');
+  }
+  return value;
+}
+
+function openConnection(conn, password) {
+  const options = {
+    host: conn.host,
+    port: conn.port,
+    user: conn.user,
+    password,
+    database: conn.database,
+    charset: 'utf8mb4',
+    connectTimeout: CONNECT_TIMEOUT_MS,
+    multipleStatements: false, // 一次只允许一条语句
+    dateStrings: true,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    decimalNumbers: false,
+    rowsAsArray: true,
+  };
+  if (conn.sslMode === 'verify') options.ssl = { rejectUnauthorized: true };
+  if (conn.sslMode === 'no-verify') options.ssl = { rejectUnauthorized: false };
+  // 不加密连接 + MySQL 8 caching_sha2_password 完整认证时，用用户固定的服务器公钥加密密码；
+  // 不打开 allowPublicKeyRetrieval（中间人可借此替换公钥拿到密码）。
+  if (conn.serverPublicKey) options.serverPublicKey = conn.serverPublicKey;
+  return new Promise((resolve, reject) => {
+    const c = mysql.createConnection(options);
+    c.connect((err) => (err ? reject(err) : resolve(c)));
+    c.on('error', () => { /* 断线由每次查询自行报告 */ });
+  });
+}
+
+function runSimple(c, sql, values, timeout) {
+  return new Promise((resolve, reject) => {
+    c.query({ sql, values, timeout: timeout || READ_TIMEOUT_MS, rowsAsArray: false }, (err, rows) => (err ? reject(err) : resolve(rows)));
+  });
+}
+
+function closeQuietly(c) {
+  if (!c) return;
+  try { c.destroy(); } catch { /* ignore */ }
+}
+
+// ---------- 字段加解密（与 MySQL AES_ENCRYPT / AES_DECRYPT 一致）----------
+
+const ECB_MODES = { 'aes-128-ecb': 16, 'aes-192-ecb': 24, 'aes-256-ecb': 32 };
+const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+
+// MySQL 的密钥折叠：按目标长度循环异或，短于目标长度时补 0。
+function mysqlAesKey(keyText, size) {
+  const out = Buffer.alloc(size);
+  const bytes = Buffer.from(keyText, 'utf8');
+  for (let i = 0; i < bytes.length; i++) out[i % size] ^= bytes[i];
+  return out;
+}
+
+// 读取服务器当前的 block_encryption_mode，保证和库里 AES_ENCRYPT 的结果一致。
+async function makeFieldCipher(c, keyText, b64Style) {
+  const [row] = await runSimple(c, 'SELECT @@SESSION.block_encryption_mode AS mode');
+  const mode = String((row && row.mode) || 'aes-128-ecb').toLowerCase();
+  const size = ECB_MODES[mode];
+  if (!size) {
+    throw new UserError(`服务器的 block_encryption_mode 是 ${mode}，需要初始向量（IV），插件目前只支持 MySQL 默认的 ECB 模式。`, 'UNSUPPORTED_ENCRYPTION');
+  }
+  const key = mysqlAesKey(keyText, size);
+  return {
+    mode,
+    // 对应 CONVERT(AES_DECRYPT(FROM_BASE64(col), key) USING utf8mb4)
+    decrypt(value) {
+      if (value === null || value === undefined) return { ok: true, value: null };
+      const text = (Buffer.isBuffer(value) ? value.toString('latin1') : String(value)).replace(/\s+/g, '');
+      if (text === '') return { ok: true, value: null }; // MySQL: AES_DECRYPT(FROM_BASE64('')) 为 NULL
+      if (text.length % 4 !== 0 || !STRICT_BASE64.test(text)) return { ok: false };
+      try {
+        const data = Buffer.from(text, 'base64');
+        if (data.length === 0 || data.length % 16 !== 0) return { ok: false };
+        const d = nodeCrypto.createDecipheriv(mode, key, null);
+        return { ok: true, value: utf8Strict.decode(Buffer.concat([d.update(data), d.final()])) };
+      } catch {
+        return { ok: false };
+      }
+    },
+    // 对应 TO_BASE64(AES_ENCRYPT(value, key))
+    encrypt(value) {
+      const e = nodeCrypto.createCipheriv(mode, key, null);
+      const b64 = Buffer.concat([e.update(Buffer.from(value, 'utf8')), e.final()]).toString('base64');
+      // mysql：与 MySQL TO_BASE64 一致，每 76 字符换行；plain：应用层常见的不换行写法
+      return b64Style === 'plain' ? b64 : b64.replace(/(.{76})(?=.)/g, '$1\n');
+    },
+  };
+}
+
+// 按结果列的元数据（所在库、原始表名、原始字段名）判断是否为加密字段；别名不影响。
+function ruleMatches(rules, conn, schema, table, column) {
+  if (!rules.length) return false;
+  if (schema !== undefined && schema !== null && String(schema).toLowerCase() !== conn.database.toLowerCase()) return false;
+  const t = String(table || '').toLowerCase();
+  const col = String(column || '').toLowerCase();
+  if (!col || !t) return false;
+  return rules.some((r) => r.column === col && (r.table === null || r.table === t));
+}
+
+function readEncryptParams(params, values) {
+  const idx = params && params.encryptParams;
+  if (idx === undefined || idx === null || (Array.isArray(idx) && idx.length === 0)) return [];
+  if (!Array.isArray(idx) || idx.some((i) => !Number.isInteger(i) || i < 0)) {
+    throw new UserError('encrypt_params 必须是由下标（从 0 开始）组成的数组，指向 params 里需要先加密的值。');
+  }
+  if (!values || idx.some((i) => i >= values.length)) {
+    throw new UserError('encrypt_params 里的下标超出了 params 的长度。');
+  }
+  for (const i of idx) {
+    const v = values[i];
+    if (v === null || v === undefined || typeof v === 'string') continue;
+    if (typeof v === 'number' && Number.isSafeInteger(v)) continue;
+    throw new UserError(`params[${i}] 需要加密，但它不是字符串或整数。请把要加密的值按库里明文的原样写成字符串。`);
+  }
+  return idx;
+}
+
+function applyEncryptParams(values, idx, cipher) {
+  if (!idx.length) return values;
+  const out = values.slice();
+  for (const i of idx) {
+    if (out[i] === null || out[i] === undefined) continue; // NULL 保持 NULL
+    out[i] = cipher.encrypt(String(out[i]));
+  }
+  return out;
+}
+
+// ---------- 结果整形 ----------
+
+function cell(value) {
+  if (value === null || value === undefined) return null;
+  if (Buffer.isBuffer(value)) {
+    return value.length <= 32 ? '0x' + value.toString('hex') : `<二进制 ${value.length} 字节>`;
+  }
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'object') {
+    const s = JSON.stringify(value);
+    return s.length > MAX_CELL_CHARS ? s.slice(0, MAX_CELL_CHARS) + `…(共 ${s.length} 字符，已截断)` : value;
+  }
+  if (typeof value === 'string' && value.length > MAX_CELL_CHARS) {
+    return value.slice(0, MAX_CELL_CHARS) + `…(共 ${value.length} 字符，已截断)`;
+  }
+  return value;
+}
+
+function isHeader(row) {
+  return row && !Array.isArray(row) && typeof row === 'object' && 'affectedRows' in row;
+}
+
+function headerInfo(h) {
+  return {
+    affectedRows: h.affectedRows,
+    changedRows: h.changedRows,
+    insertId: h.insertId === 0 ? undefined : String(h.insertId),
+    warnings: h.warningStatus,
+    info: h.info || undefined,
+  };
+}
+
+// 流式读取。只收集第一个结果集；取够 maxRows 后：
+// - 只读查询（stopEarly=true）直接断开连接，避免把整张大表拉进内存；
+// - 写操作（stopEarly=false）继续把剩余结果读完再丢弃，保证存储过程等完整执行。
+function streamRows(c, sql, values, maxRows, timeout, crypt, conn, stopEarly) {
+  return new Promise((resolve, reject) => {
+    let columns = [];
+    let encIdx = [];
+    const rows = [];
+    let header = null;
+    let truncated = false;
+    let bytes = 0;
+    let done = false;
+    let decryptFailures = 0;
+    let resultSets = 0;
+    const finish = (extra) => {
+      if (done) return;
+      done = true;
+      const encColumns = encIdx.map((i) => columns[i]);
+      resolve({ columns, rows, header, truncated, encColumns, decrypted: !!(crypt && crypt.cipher), decryptFailures, resultSets, ...extra });
+    };
+    const q = c.query({ sql, values, timeout, rowsAsArray: true });
+    q.on('fields', (fields) => {
+      resultSets++;
+      if (resultSets > 1 || !Array.isArray(fields)) return;
+      columns = fields.map((f) => f.name);
+      bytes += Buffer.byteLength(JSON.stringify(columns)) * 2;
+      encIdx = crypt && crypt.rules.length
+        ? fields.map((f, i) => (ruleMatches(crypt.rules, conn, f.schema, f.orgTable, f.orgName) ? i : -1)).filter((i) => i >= 0)
+        : [];
+    });
+    q.on('result', (row) => {
+      if (done) return;
+      if (isHeader(row)) { if (!header) header = row; return; }
+      if (resultSets > 1 || truncated) return; // 只保留第一个结果集
+      if (rows.length >= maxRows || bytes > MAX_RESULT_BYTES) {
+        truncated = true;
+        if (stopEarly) {
+          finish({ truncatedReason: rows.length >= maxRows ? 'rows' : 'bytes' });
+          closeQuietly(c);
+        }
+        return;
+      }
+      if (Array.isArray(row) && encIdx.length && crypt.cipher) {
+        for (const i of encIdx) {
+          const r = crypt.cipher.decrypt(row[i]);
+          if (r.ok) row[i] = r.value;
+          else { row[i] = '[解密失败]'; decryptFailures++; }
+        }
+      }
+      const shaped = Array.isArray(row) ? row.map(cell) : row;
+      bytes += Buffer.byteLength(JSON.stringify(shaped));
+      if (bytes > MAX_RESULT_BYTES) {
+        truncated = true;
+        if (stopEarly) { finish({ truncatedReason: 'bytes' }); closeQuietly(c); }
+        return;
+      }
+      rows.push(shaped);
+    });
+    q.on('error', (err) => { if (!done) { done = true; reject(err); } });
+    q.on('end', () => finish({ truncatedReason: bytes > MAX_RESULT_BYTES ? 'bytes' : 'rows' }));
+  });
+}
+
+function shapeRowResult(r, maxRows) {
+  if (r.header && r.columns.length === 0) return { kind: 'ok', ...headerInfo(r.header) };
+  const out = { kind: 'rows', columns: r.columns, rows: r.rows, rowCount: r.rows.length, truncated: r.truncated };
+  const notes = [];
+  if (r.encColumns && r.encColumns.length) {
+    if (r.decrypted) {
+      out.decryptedColumns = r.encColumns;
+      if (r.decryptFailures) notes.push(`有 ${r.decryptFailures} 个加密值没能解密（标记为 [解密失败]），可能是数据不是用当前密钥加密的。`);
+    } else {
+      out.encryptedColumns = r.encColumns;
+      notes.push('这些列是加密字段，但还没有保存解密密钥，返回的是密文。请在插件设置里保存「字段解密密钥」。');
+    }
+  }
+  if (r.resultSets > 1) notes.push(`语句返回了 ${r.resultSets} 个结果集，这里只返回第一个。`);
+  if (r.truncated) {
+    notes.push(r.truncatedReason === 'bytes'
+      ? `结果太大，只返回了前 ${r.rows.length} 行。请减少列或加 WHERE / LIMIT；大量数据请用 mysql_export。`
+      : `只返回了前 ${maxRows} 行，后面还有数据。需要统计请用 COUNT/聚合，需要更多请加 LIMIT/OFFSET 分页或用 mysql_export。`);
+  }
+  if (notes.length) out.note = notes.join(' ');
+  return out;
+}
+
+// ---------- 只读校验 ----------
+
+const READ_KEYWORDS = new Set(['select', 'show', 'describe', 'desc', 'explain', 'with', 'table', 'values']);
+
+// 去掉普通注释（保留字符串内容），用于判断语句类型。
+// MySQL 的 "-- " 注释要求后面紧跟 ASCII 空白或控制字符；这里严格按此判断，避免与服务器解析不一致。
+function stripComments(sql) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === '\\' && quote !== '`') { j += 2; continue; }
+        if (sql[j] === quote) {
+          if (sql[j + 1] === quote) { j += 2; continue; }
+          break;
+        }
+        j++;
+      }
+      out += ' ' + quote + quote + ' '; // 字符串内容替换为空，避免误判关键字
+      i = j + 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      i = end === -1 ? sql.length : end + 2;
+      out += ' ';
+      continue;
+    }
+    const third = sql.charCodeAt(i + 2);
+    if ((ch === '-' && next === '-' && (Number.isNaN(third) || third <= 0x20)) || ch === '#') {
+      const end = sql.indexOf('\n', i);
+      i = end === -1 ? sql.length : end + 1;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function assertReadOnly(sql, toolName) {
+  if (/\/\*[!+]/.test(sql)) {
+    throw new UserError('只读查询不允许使用 /*! ... */ 这类可执行注释，请去掉后重试。');
+  }
+  // 保守检查：原始文本里出现 OUTFILE / DUMPFILE 一律拒绝，不依赖注释和引号解析。
+  if (/(outfile|dumpfile)/i.test(sql)) {
+    throw new UserError('只读查询不允许 INTO OUTFILE / DUMPFILE（如果只是字段值里含这个词，请改用参数 params 传入）。');
+  }
+  const bare = stripComments(sql).trim().replace(/^\(+\s*/, '');
+  const first = (bare.match(/^[a-zA-Z]+/) || [''])[0].toLowerCase();
+  if (!READ_KEYWORDS.has(first)) {
+    throw new UserError((toolName || 'mysql_query') + ' 只能执行读取语句（SELECT / SHOW / DESCRIBE / EXPLAIN / WITH）。要修改数据或表结构，请改用 mysql_execute。');
+  }
+  const body = bare.replace(/;\s*$/, '');
+  if (body.includes(';')) {
+    throw new UserError('一次只能执行一条 SQL，请拆开分别调用。');
+  }
+}
+
+function assertSqlShape(sql) {
+  if (typeof sql !== 'string' || !sql.trim()) throw new UserError('缺少 sql 参数。');
+  if (sql.length > MAX_SQL_CHARS) throw new UserError(`SQL 太长（超过 ${MAX_SQL_CHARS} 字符），请拆分。`);
+  // 控制字符会让插件和 MySQL 对注释、字符串的切分不一致，从而绕过检查；正常 SQL 用不到。
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/.test(sql)) {
+    throw new UserError('SQL 里含有不可见的控制字符，已拒绝执行。请去掉后重试。', 'BAD_SQL_CHARS');
+  }
+}
+
+function readValues(params) {
+  const v = params && params.values;
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v)) throw new UserError('params 必须是数组，按顺序对应 SQL 里的 ? 占位符。');
+  return v;
+}
+
+function readMaxRows(params) {
+  const n = params && params.maxRows;
+  if (n === undefined || n === null || n === '') return DEFAULT_MAX_ROWS;
+  const v = Number(n);
+  if (!Number.isInteger(v) || v < 1) throw new UserError('max_rows 必须是正整数。');
+  return Math.min(v, HARD_MAX_ROWS);
+}
+
+// ---------- 方法 ----------
+
+async function withConnection(request, fn, kind) {
+  const conn = readConnParams(request.params);
+  const password = readPassword(request);
+  let c;
+  try {
+    c = await openConnection(conn, password);
+    await normalizeSqlMode(c);
+    return await fn(c, conn);
+  } catch (err) {
+    throw friendlyError(err, conn, kind);
+  } finally {
+    closeQuietly(c);
+  }
+}
+
+// 插件按 MySQL 默认规则解析引号和反斜杠；会话若开了 ANSI_QUOTES / NO_BACKSLASH_ESCAPES，
+// 服务器的切分会和插件不一致，可能让账号语句检查失效。这里在本会话里去掉这两项。
+async function normalizeSqlMode(c) {
+  const [row] = await runSimple(c, 'SELECT @@SESSION.sql_mode AS m');
+  const modes = String((row && row.m) || '').split(',').filter(Boolean);
+  const kept = modes.filter((m) => m !== 'ANSI_QUOTES' && m !== 'NO_BACKSLASH_ESCAPES' && m !== 'ANSI');
+  if (kept.length !== modes.length) await runSimple(c, 'SET SESSION sql_mode = ?', [kept.join(',')]);
+}
+
+// 准备加解密上下文：没配加密字段且不需要加密参数时不读密钥。
+async function prepareCrypt(c, conn, request, needEncrypt) {
+  if (!conn.encrypted.length && !needEncrypt) return null;
+  const keyText = secretOf(request, FIELD_KEY_SECRET);
+  if (!keyText) {
+    if (needEncrypt) throw new UserError('还没有保存字段解密密钥，无法加密 encrypt_params 指定的值。请在插件设置里保存「字段解密密钥」。', 'NOT_CONFIGURED');
+    return { rules: conn.encrypted, cipher: null };
+  }
+  return { rules: conn.encrypted, cipher: await makeFieldCipher(c, keyText, conn.b64Style) };
+}
+
+const SYSTEM_SCHEMAS = ['mysql', 'sys', 'performance_schema', 'information_schema'];
+function grantPatternHitsSystem(dbPart) {
+  const raw = String(dbPart || '').replace(/^`|`$/g, '');
+  if (!raw || raw === '*') return false;
+  let re = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\\' && (raw[i + 1] === '_' || raw[i + 1] === '%')) { re += raw[i + 1] === '_' ? '_' : '%'; i++; continue; }
+    if (ch === '%') re += '.*';
+    else if (ch === '_') re += '.';
+    else re += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  const rx = new RegExp('^' + re + '$', 'i');
+  // 精确写系统库名的授权由上一条规则单独报告，这里只报“通配符意外覆盖系统库”
+  return SYSTEM_SCHEMAS.some((name) => rx.test(name) && raw.toLowerCase() !== name);
+}
+
+// 权限体检：这些权限会让 AI 看到别的会话的 SQL、日志或对象定义（字段密钥可能在里面）。
+function grantWarnings(grants) {
+  const warnings = [];
+  const lines = grants.map(String);
+  const text = lines.join('\n');
+  const privPart = (l) => (l.match(/^GRANT\s+(.+?)\s+ON\s/i) || [])[1] || '';
+  const onPart = (l) => (l.match(/\sON\s+(\S+)\s+TO\s/i) || [])[1] || '';
+  const realGrants = lines.filter((l) => / ON /i.test(l) && !/^GRANT\s+USAGE\s+ON\s/i.test(l));
+  const globalBeyondProcess = realGrants.some((l) => /^`?\*`?\.`?\*`?$/.test(onPart(l)) &&
+    privPart(l).split(',').map((x) => x.trim().toUpperCase()).some((x) => x && x !== 'PROCESS'));
+  if (globalBeyondProcess) warnings.push('账号有全局（*.*）数据权限，范围过大。');
+  if (realGrants.some((l) => /\b(PROCESS|SUPER)\b/i.test(privPart(l)))) warnings.push('账号有 PROCESS/SUPER 权限，可以看到其它连接正在执行的 SQL（其中可能带字段密钥原文）。');
+  if (realGrants.some((l) => /^`?(performance_schema|sys|mysql)`?\./i.test(onPart(l)))) {
+    warnings.push('账号能读 performance_schema / sys / mysql 库（或其中的表），可以翻到历史 SQL 和日志（其中可能带字段密钥原文）。');
+  }
+  // 库名里未转义的 % 和 _ 是通配符：按 MySQL 规则判断它是否会匹配到系统库
+  if (realGrants.some((l) => grantPatternHitsSystem(onPart(l).split('.')[0]))) {
+    warnings.push('账号有通配库名授权，范围会覆盖 mysql / sys / performance_schema 等系统库，请收窄。');
+  }
+  if (realGrants.some((l) => /ALL PRIVILEGES|SHOW VIEW|SHOW_ROUTINE|TRIGGER|\bEVENT\b|CREATE ROUTINE|ALTER ROUTINE/i.test(privPart(l)))) {
+    warnings.push('账号能查看或创建视图、存储过程、触发器、事件；如果它们的定义里写了密钥，AI 可以读到。');
+  }
+  if (lines.some((l) => /^GRANT\s+`[^`]+`@`[^`]+`\s+TO\s/i.test(l))) {
+    warnings.push('账号通过角色获得权限，这里看不到角色里的具体权限，请到数据库里确认角色范围。');
+  }
+  return warnings;
+}
+
+async function ping(request) {
+  return withConnection(request, async (c, conn) => {
+    const [info] = await runSimple(c, 'SELECT VERSION() AS version, DATABASE() AS db, CURRENT_USER() AS account');
+    let grants = [];
+    try {
+      const g = await runSimple(c, 'SHOW GRANTS');
+      // 旧版本 / MariaDB 的 SHOW GRANTS 会带密码哈希，返回前去掉
+      grants = g.map((r) => String(Object.values(r)[0]).replace(/IDENTIFIED\s+(BY\s+PASSWORD|WITH\s+\S+\s+(AS|USING))\s+'[^']*'/gi, 'IDENTIFIED BY <已隐藏>')).slice(0, 30);
+    } catch { /* 部分托管库不允许 SHOW GRANTS */ }
+    // 账号能否不验证旧密码就改自己的密码（MySQL 8.0.13+）；SHOW CREATE USER 含密码哈希，只在本地判断，不返回
+    let requireCurrent;
+    try {
+      const [u] = await runSimple(c, 'SHOW CREATE USER CURRENT_USER()');
+      const ddl = String(Object.values(u || {})[0] || '');
+      if (/PASSWORD REQUIRE CURRENT DEFAULT/i.test(ddl)) {
+        const [g2] = await runSimple(c, 'SELECT @@GLOBAL.password_require_current AS v');
+        requireCurrent = Number(g2 && g2.v) === 1;
+      } else if (/PASSWORD REQUIRE CURRENT OPTIONAL/i.test(ddl)) requireCurrent = false;
+      else if (/PASSWORD REQUIRE CURRENT/i.test(ddl)) requireCurrent = true;
+    } catch { /* 旧版本不支持 */ }
+    return {
+      connected: true,
+      server: `${conn.host}:${conn.port}`,
+      version: info.version,
+      database: info.db,
+      account: info.account,
+      tls: conn.sslMode !== 'off',
+      grants,
+      warnings: (() => {
+        const w = grants.length ? grantWarnings(grants) : [];
+        if (requireCurrent === false) w.push('账号没有开启 PASSWORD REQUIRE CURRENT：任何能用这个账号执行 SQL 的程序都能不验证旧密码就改掉密码。建议数据库管理员执行 ALTER USER … PASSWORD REQUIRE CURRENT。');
+        return w.length ? w : undefined;
+      })(),
+      reminder: '如果这个账号也被业务系统使用，AI 不需要 PROCESS 权限也能看到业务正在执行的 SQL，建议给 AI 单独建账号，并给账号开启 PASSWORD REQUIRE CURRENT。',
+      encryptedColumns: conn.encrypted.map((r) => (r.table ? `${r.table}.${r.column}` : r.column)),
+    };
+  });
+}
+
+async function schema(request) {
+  const table = request.params && request.params.table ? String(request.params.table).trim() : '';
+  return withConnection(request, async (c, conn) => {
+    const encList = conn.encrypted.map((r) => (r.table ? `${r.table}.${r.column}` : `*.${r.column}`));
+    if (!table) {
+      const rows = await runSimple(c,
+        `SELECT TABLE_NAME AS name, TABLE_TYPE AS type, ENGINE AS engine,
+                TABLE_ROWS AS approxRows, TABLE_COMMENT AS comment
+           FROM information_schema.TABLES
+          WHERE TABLE_SCHEMA = DATABASE()
+          ORDER BY TABLE_NAME
+          LIMIT 1000`);
+      return {
+        kind: 'tables',
+        count: rows.length,
+        encryptedColumns: encList.length ? encList : undefined,
+        tables: rows.map((r) => ({ ...r, comment: r.comment || undefined })),
+      };
+    }
+    const columns = await runSimple(c,
+      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
+              COLUMN_KEY AS \`key\`, COLUMN_DEFAULT AS \`default\`, EXTRA AS extra, COLUMN_COMMENT AS comment
+         FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
+        ORDER BY ORDINAL_POSITION`, [table]);
+    if (columns.length === 0) {
+      throw new UserError(`当前数据库里没有找到表「${table}」。可以先不带 table 调用 mysql_schema 查看表清单。`);
+    }
+    const idx = await runSimple(c,
+      `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique,
+              GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS columns
+         FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
+        GROUP BY INDEX_NAME, NON_UNIQUE`, [table]);
+    return {
+      kind: 'table',
+      table,
+      columns: columns.map((r) => ({
+        ...r,
+        comment: r.comment || undefined,
+        extra: r.extra || undefined,
+        key: r.key || undefined,
+        encrypted: ruleMatches(conn.encrypted, conn, null, table, r.name) ? true : undefined,
+      })),
+      indexes: idx.map((r) => ({ name: r.name, unique: Number(r.nonUnique) === 0, columns: String(r.columns).split(',') })),
+    };
+  });
+}
+
+async function query(request) {
+  const sql = request.params && request.params.sql;
+  assertSqlShape(sql);
+  assertReadOnly(sql);
+  const values = readValues(request.params);
+  const encIdx = readEncryptParams(request.params, values);
+  const maxRows = readMaxRows(request.params);
+  return withConnection(request, async (c, conn) => {
+    const crypt = await prepareCrypt(c, conn, request, encIdx.length > 0);
+    const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
+    try { await runSimple(c, `SET SESSION max_execution_time = ${READ_TIMEOUT_MS}`); } catch { /* MariaDB 等不支持时忽略 */ }
+    // 第二道保险：在只读事务里执行，任何写入都会被 MySQL 拒绝。
+    await runSimple(c, 'START TRANSACTION READ ONLY');
+    const r = await streamRows(c, sql, bound, maxRows, READ_TIMEOUT_MS, crypt, conn, true);
+    if (!r.truncated) {
+      try { await runSimple(c, 'ROLLBACK'); } catch { /* 连接随后关闭 */ }
+    }
+    return shapeRowResult(r, maxRows);
+  }, 'read');
+}
+
+// 改密码、建账号、授权等会让 AI 获得或改变数据库凭证，一律拒绝。
+const ACCOUNT_STATEMENT = /\b(ALTER|CREATE|DROP|RENAME)\s+USER\b|^\s*\(*\s*SET\s+(PASSWORD|DEFAULT\s+ROLE|ROLE)\b|\bGRANT\b|\bREVOKE\b|\bIDENTIFIED\s+(BY|WITH)\b|\b(CREATE|DROP)\s+ROLE\b|\bFLUSH\s+PRIVILEGES\b/i;
+
+async function execute(request) {
+  const sql = request.params && request.params.sql;
+  assertSqlShape(sql);
+  const values = readValues(request.params);
+  const encIdx = readEncryptParams(request.params, values);
+  if (/\/\*[!+]/.test(sql)) throw new UserError('不允许使用 /*! ... */ 这类可执行注释，请去掉后重试。');
+  const body = stripComments(sql).trim().replace(/;\s*$/, '');
+  if (body.includes(';')) throw new UserError('一次只能执行一条 SQL，请拆开分别调用。');
+  if (ACCOUNT_STATEMENT.test(body)) {
+    throw new UserError('插件不允许执行账号和权限管理语句（ALTER/CREATE/DROP/RENAME USER、SET PASSWORD、GRANT、REVOKE、角色管理等），这类操作请由数据库管理员处理。如果只是列名或表名恰好叫 user、grant 等，请给它加上反引号（如 `user`）后重试。', 'FORBIDDEN_STATEMENT');
+  }
+  return withConnection(request, async (c, conn) => {
+    const crypt = await prepareCrypt(c, conn, request, encIdx.length > 0);
+    const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
+    const r = await streamRows(c, sql, bound, DEFAULT_MAX_ROWS, WRITE_TIMEOUT_MS, crypt, conn, false);
+    const out = shapeRowResult(r, DEFAULT_MAX_ROWS);
+    if (encIdx.length) out.encryptedParams = encIdx;
+    return out;
+  }, 'write');
+}
+
+function maskSample(text) {
+  const s = String(text);
+  if (s.length <= 2) return '*'.repeat(s.length);
+  if (s.length <= 6) return s[0] + '*'.repeat(s.length - 2) + s[s.length - 1];
+  return s.slice(0, 3) + '*'.repeat(Math.max(4, s.length - 5)) + s.slice(-2);
+}
+
+const IDENT = /^[A-Za-z0-9_$\u0080-￿-]{1,64}$/;
+
+// 设置页「测试解密」：每个「表名.字段名」取一条非空值试解密，只回打码后的样例。
+async function decryptCheck(request) {
+  return withConnection(request, async (c, conn) => {
+    const keyText = secretOf(request, FIELD_KEY_SECRET);
+    if (!keyText) throw new UserError('还没有保存字段解密密钥。', 'NOT_CONFIGURED');
+    const tableRules = conn.encrypted.filter((r) => r.table);
+    if (!tableRules.length) throw new UserError('请先在「加密字段」里按「表名.字段名」填写至少一个字段。', 'NOT_CONFIGURED');
+    const cipher = await makeFieldCipher(c, keyText, conn.b64Style);
+    const results = [];
+    let sawWrapped = false;
+    let sawLongUnwrapped = false;
+    for (const r of tableRules.slice(0, 10)) {
+      const name = `${r.table}.${r.column}`;
+      if (!IDENT.test(r.table) || !IDENT.test(r.column)) { results.push({ column: name, ok: false, message: '表名或字段名格式不对' }); continue; }
+      try {
+        // 取前 200 条里最长的一条做样本（不排序全表，避免大表全扫）
+        const sample = await runSimple(c,
+          `SELECT \`${r.column}\` AS v FROM \`${r.table}\` WHERE \`${r.column}\` IS NOT NULL AND \`${r.column}\` <> '' LIMIT 200`);
+        const rows = sample.length ? [sample.reduce((a, b) => (String(b.v).length > String(a.v).length ? b : a))] : [];
+        if (rows.length) {
+          const raw = String(rows[0].v);
+          if (/[\r\n]/.test(raw)) sawWrapped = true;
+          else if (raw.length > 76) sawLongUnwrapped = true;
+        }
+        if (!rows.length) { results.push({ column: name, ok: true, message: '表里没有非空数据，无法验证' }); continue; }
+        const d = cipher.decrypt(rows[0].v);
+        results.push(d.ok
+          ? { column: name, ok: true, sample: maskSample(d.value) }
+          : { column: name, ok: false, message: '解密失败：密钥不对，或这一列不是用 AES_ENCRYPT 加密后再 TO_BASE64 的' });
+      } catch (err) {
+        results.push({ column: name, ok: false, message: String((err && (err.sqlMessage || err.message)) || err) });
+      }
+    }
+    let base64Format;
+    if (sawWrapped) base64Format = 'mysql';
+    else if (sawLongUnwrapped) base64Format = 'plain';
+    return { mode: cipher.mode, results, base64Format, base64Configured: conn.b64Style };
+  });
+}
+
+// ---------- 导出到文件（给 pandas 等本地脚本用，数据不经过对话）----------
+
+const EXPORT_MAX_ROWS = 20000000;
+const EXPORT_TIMEOUT_MS = 14 * 60 * 1000;
+const PROGRESS_EVERY_MS = 20000;
+const activeExports = new Map(); // exportId -> abort()
+
+const T = mysql.Types;
+const INT_TYPES = new Set([T.TINY, T.SHORT, T.LONG, T.INT24, T.LONGLONG, T.YEAR]);
+const FLOAT_TYPES = new Set([T.FLOAT, T.DOUBLE]);
+const DECIMAL_TYPES = new Set([T.DECIMAL, T.NEWDECIMAL]);
+const DATETIME_TYPES = new Set([T.DATE, T.NEWDATE, T.DATETIME, T.TIMESTAMP]);
+
+function pandasType(field, encrypted) {
+  if (encrypted) return 'str';
+  const t = field.columnType;
+  if (t === T.LONGLONG && (field.flags & UNSIGNED_FLAG)) return 'UInt64'; // BIGINT UNSIGNED 超出 Int64
+  if (INT_TYPES.has(t)) return 'Int64';
+  if (FLOAT_TYPES.has(t)) return 'float64';
+  if (DECIMAL_TYPES.has(t)) return 'str'; // 金额等精确小数按文本读，需要时再转 Decimal / float
+  if (DATETIME_TYPES.has(t)) return 'datetime';
+  return 'str';
+}
+
+const NUMERIC_TEXT = /^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i;
+
+function csvField(value, excelSafe) {
+  if (value === null || value === undefined) return '';
+  let s;
+  if (Buffer.isBuffer(value)) s = '0x' + value.toString('hex');
+  else if (typeof value === 'object') s = JSON.stringify(value);
+  else s = String(value);
+  if (excelSafe && typeof value === 'string' && /^[=+\-@\t\r]/.test(s) && !NUMERIC_TEXT.test(s)) s = "'" + s; // 防 Excel 公式注入，数字不动
+  return /[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function safeFileName(name) {
+  let base = String(name || '').trim().replace(/\.csv$/i, '');
+  base = base.replace(/[^\p{L}\p{N}_.-]+/gu, '_').replace(/^[._-]+/, '').slice(0, 80);
+  if (!base) {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    base = `export-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  }
+  return base;
+}
+
+// 原子占位：用 O_EXCL 创建 .part（已存在或是符号链接都会失败），权限只给自己。
+function claimTemp(dir, base) {
+  for (let i = 0; i < 1000; i++) {
+    const name = i === 0 ? `${base}.csv` : `${base}-${i}.csv`;
+    const full = path.join(dir, name);
+    if (fs.existsSync(full)) continue;
+    try {
+      const fd = fs.openSync(full + '.part', 'wx', 0o600);
+      return { name, full, tmp: full + '.part', fd };
+    } catch (err) {
+      if (err.code === 'EEXIST') continue;
+      throw err;
+    }
+  }
+  throw new UserError('exports 目录里同名文件太多，请换一个文件名。');
+}
+
+// 不覆盖地把 .part 落成正式文件；目标被占用时顺延序号。
+// 优先硬链接（原子、不覆盖）；文件系统不支持硬链接（exFAT、部分网络盘）时退回到 COPYFILE_EXCL 复制。
+function finalizeTemp(dir, base, claimed) {
+  let name = claimed.name;
+  let full = claimed.full;
+  try {
+    for (let i = 0; i < 1000; i++) {
+      try {
+        try {
+          fs.linkSync(claimed.tmp, full);
+        } catch (err) {
+          if (err.code === 'EEXIST') throw err;
+          try {
+            fs.copyFileSync(claimed.tmp, full, fs.constants.COPYFILE_EXCL);
+            fs.chmodSync(full, 0o600);
+          } catch (copyErr) {
+            if (copyErr.code !== 'EEXIST') { try { fs.unlinkSync(full); } catch { /* ignore */ } }
+            throw copyErr;
+          }
+        }
+        return { name, full };
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err;
+        name = `${base}-${Date.now()}-${i}.csv`;
+        full = path.join(dir, name);
+      }
+    }
+    throw new UserError('无法保存导出文件，请换一个文件名。');
+  } finally {
+    try { fs.unlinkSync(claimed.tmp); } catch { /* ignore */ }
+  }
+}
+
+// 清理一小时前遗留的 .part（进程被强制结束时可能留下），它们可能含明文。
+function cleanStaleParts(dir) {
+  try {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith('.csv.part')) continue;
+      const full = path.join(dir, f);
+      const st = fs.lstatSync(full);
+      if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(full);
+    }
+  } catch { /* ignore */ }
+}
+
+// 确保 exports 是工作目录下真实存在的目录（不是指向别处的符号链接）。
+function ensureExportDir(workdir) {
+  const dir = path.join(workdir, 'exports');
+  try {
+    fs.mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+  }
+  const st = fs.lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new UserError('工作目录里的 exports 不是普通文件夹（可能是指向别处的链接），为避免把数据写到别的位置，已停止导出。', 'EXPORT_DIR_INVALID');
+  }
+  try {
+    fs.writeFileSync(path.join(dir, '.gitignore'), '# 导出的数据可能含明文敏感信息，不要提交到代码仓库\n*\n', { flag: 'wx' });
+  } catch { /* 已存在就不动 */ }
+  cleanStaleParts(dir);
+  return dir;
+}
+
+function dedupeNames(names) {
+  const used = new Set();
+  return names.map((n) => {
+    const key = String(n);
+    let name = key;
+    for (let k = 2; used.has(name); k++) name = `${key}_${k}`;
+    used.add(name);
+    return name;
+  });
+}
+
+function sendProgress(exportId, rows) {
+  reply({ jsonrpc: '2.0', method: 'export/progress', params: { exportId, rows } });
+}
+
+async function exportCsv(request) {
+  const p = request.params || {};
+  const sql = p.sql;
+  assertSqlShape(sql);
+  assertReadOnly(sql, 'mysql_export');
+  const values = readValues(p);
+  const encIdx = readEncryptParams(p, values);
+  const mode = ['plain', 'masked', 'cipher'].includes(p.encryptedMode) ? p.encryptedMode : 'plain';
+  const excelSafe = p.bom === true;
+  const workdir = typeof p.workdir === 'string' ? p.workdir : '';
+  if (!workdir || !path.isAbsolute(workdir) || !fs.existsSync(workdir)) {
+    throw new UserError('拿不到当前任务的本地工作目录，无法导出文件。', 'NO_WORKDIR');
+  }
+  const exportId = typeof p.exportId === 'string' ? p.exportId : null;
+  // 先登记取消入口：连接建立前到达的取消也能生效。
+  const state = { cancelled: false, abortQuery: null };
+  if (exportId) {
+    activeExports.set(exportId, () => {
+      state.cancelled = true;
+      if (state.abortQuery) state.abortQuery();
+    });
+  }
+  const checkCancelled = () => {
+    if (state.cancelled) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+  };
+
+  try {
+    return await withConnection(request, async (c, conn) => {
+    checkCancelled();
+    const crypt = (await prepareCrypt(c, conn, request, encIdx.length > 0)) || { rules: conn.encrypted, cipher: null };
+    const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
+    checkCancelled();
+
+    const dir = ensureExportDir(workdir);
+    const base = safeFileName(p.fileName);
+    const claimed = claimTemp(dir, base);
+
+    let fields = [];
+    let encSet = new Set();
+    let dateSet = new Set();
+    let rows = 0;
+    let failures = 0;
+    let capped = false;
+    const out = fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: 'utf8' });
+    // 无论有没有新行，都定时报进度，让宿主知道导出还活着（慢查询出第一行前也一样）。
+    const ticker = setInterval(() => sendProgress(exportId, rows), PROGRESS_EVERY_MS);
+
+    try {
+      try { await runSimple(c, `SET SESSION max_execution_time = ${EXPORT_TIMEOUT_MS}`); } catch { /* 忽略 */ }
+      await runSimple(c, 'START TRANSACTION READ ONLY');
+      checkCancelled();
+      if (excelSafe) out.write('\ufeff');
+      await new Promise((resolve, reject) => {
+        let finished = false;
+        const fail = (err) => { if (!finished) { finished = true; closeQuietly(c); reject(err); } };
+        const end = () => out.end((err) => (err ? reject(err) : resolve()));
+        out.on('error', fail);
+        state.abortQuery = () => fail(new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED'));
+        const q = c.query({ sql, values: bound, timeout: EXPORT_TIMEOUT_MS, rowsAsArray: true });
+        q.on('fields', (f) => {
+          if (fields.length) return; // 只导出第一个结果集
+          fields = Array.isArray(f) ? f : [];
+          encSet = new Set(fields.map((x, i) => (ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1)).filter((i) => i >= 0));
+          if (encSet.size && !crypt.cipher && mode !== 'cipher') {
+            fail(new UserError('结果里有加密字段，但还没有保存字段解密密钥。请先在插件设置里保存，或用 encrypted_fields:"cipher" 保持密文导出。', 'NOT_CONFIGURED'));
+            return;
+          }
+          dateSet = new Set(fields.map((x, i) => (DATETIME_TYPES.has(x.columnType) ? i : -1)).filter((i) => i >= 0));
+          out.write(dedupeNames(fields.map((x) => x.name)).map((n) => csvField(n, excelSafe)).join(',') + '\n');
+        });
+        q.on('result', (row) => {
+          if (finished || !Array.isArray(row) || row.length !== fields.length) return;
+          if (rows >= EXPORT_MAX_ROWS) {
+            capped = true;
+            finished = true;
+            closeQuietly(c);
+            end();
+            return;
+          }
+          for (const i of encSet) {
+            if (mode === 'cipher' || row[i] === null || row[i] === undefined) continue;
+            const d = crypt.cipher.decrypt(row[i]);
+            if (!d.ok) { row[i] = '[解密失败]'; failures++; continue; }
+            row[i] = mode === 'masked' && d.value ? maskSample(d.value) : d.value;
+          }
+          for (const i of dateSet) {
+            if (typeof row[i] === 'string' && row[i].startsWith('0000-00-00')) row[i] = null; // 零日期写成空值
+          }
+          rows++;
+          if (!out.write(row.map((v) => csvField(v, excelSafe)).join(',') + '\n')) {
+            c.pause();
+            out.once('drain', () => c.resume());
+          }
+        });
+        q.on('error', fail);
+        q.on('end', () => { if (!finished) { finished = true; end(); } });
+      });
+      checkCancelled(); // 查询刚结束、尚未落盘时到达的取消
+    } catch (err) {
+      out.destroy();
+      try { fs.unlinkSync(claimed.tmp); } catch { /* ignore */ }
+      throw state.cancelled ? new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED') : err;
+    } finally {
+      clearInterval(ticker);
+      state.abortQuery = null;
+    }
+    const target = finalizeTemp(dir, base, claimed);
+    if (exportId) rememberFinished(exportId, target.full);
+
+    const headerNames = dedupeNames(fields.map((f) => f.name));
+    const columns = fields.map((f, i) => ({ name: headerNames[i], type: pandasType(f, encSet.has(i)), encrypted: encSet.has(i) || undefined }));
+    const dtype = {};
+    const dates = [];
+    for (const col of columns) {
+      if (col.type === 'datetime') dates.push(col.name);
+      else dtype[col.name] = col.type;
+    }
+    const rel = path.posix.join('exports', target.name);
+    const snippet = `pd.read_csv(${JSON.stringify(rel)}, dtype=${JSON.stringify(dtype)}, parse_dates=${JSON.stringify(dates)}, keep_default_na=False, na_values=[""])`;
+    const notes = [];
+    if (capped) notes.push(`超过 ${EXPORT_MAX_ROWS} 行，只导出了前 ${EXPORT_MAX_ROWS} 行，请按时间或 ID 分段导出。`);
+    if (failures) notes.push(`有 ${failures} 个加密值没能解密，已写成 [解密失败]。`);
+    if (headerNames.some((n, i) => n !== fields[i].name)) notes.push('结果里有重名列，已在文件中改名为 列名_2、列名_3。');
+    notes.push('NULL 和空字符串在文件里都是空值，读入后都是 NaN；零日期 0000-00-00 写成了空值。');
+    if (excelSafe) notes.push('Excel 模式下以 = + - @ 开头的值前面加了单引号，防止被当成公式。');
+    if (encSet.size && mode === 'plain') notes.push('文件里加密字段是明文，用完请删除，不要外传。');
+    return {
+      kind: 'export',
+      file: rel,
+      absolutePath: target.full,
+      rows,
+      bytes: fs.statSync(target.full).size,
+      columns,
+      encryptedFields: encSet.size ? mode : undefined,
+      pandas: `import pandas as pd\ndf = ${snippet}`,
+      note: notes.join(' '),
+    };
+    }, 'read');
+  } finally {
+    if (exportId) activeExports.delete(exportId);
+  }
+}
+
+// main.js 在导出调用失败（超时、取消）后调用，停止仍在进行的导出并删除临时文件。
+async function exportCancel(request) {
+  const id = request.params && request.params.exportId;
+  const abort = id ? activeExports.get(id) : null;
+  if (abort) { abort(); return { cancelled: true }; }
+  // 已经落盘但宿主没收到结果（超时/取消）：AI 看到的是失败，删掉文件，避免留下没人知道的明文。
+  const done = id ? finishedExports.get(id) : null;
+  if (done) {
+    finishedExports.delete(id);
+    try { fs.unlinkSync(done.full); } catch { /* ignore */ }
+    return { cancelled: true, removed: true };
+  }
+  return { cancelled: false };
+}
+
+const finishedExports = new Map(); // exportId -> { full, at }
+function rememberFinished(id, full) {
+  const now = Date.now();
+  for (const [k, v] of finishedExports) if (now - v.at > 30 * 60 * 1000) finishedExports.delete(k);
+  finishedExports.set(id, { full, at: now });
+}
+
+// ---------- 错误 ----------
+
+function friendlyError(err, conn, kind) {
+  if (err instanceof UserError) return err;
+  const code = err && err.code;
+  const raw = String((err && (err.sqlMessage || err.message)) || '未知错误');
+  const where = `${conn.host}:${conn.port}`;
+  let message;
+  let userCode = code && String(code).startsWith('ER_') ? 'SQL_ERROR' : 'CONNECTION_FAILED';
+  switch (code) {
+    case 'ER_ACCESS_DENIED_ERROR':
+      message = `数据库拒绝登录（${raw}）。请在插件设置里检查用户名和密码。`;
+      break;
+    case 'ER_BAD_DB_ERROR':
+      message = `数据库「${conn.database}」不存在，请在插件设置里检查数据库名。`;
+      break;
+    case 'ER_DBACCESS_DENIED_ERROR':
+    case 'ER_TABLEACCESS_DENIED_ERROR':
+    case 'ER_COLUMNACCESS_DENIED_ERROR':
+    case 'ER_SPECIFIC_ACCESS_DENIED_ERROR':
+      message = `当前数据库账号没有这项权限：${raw}`;
+      break;
+    case 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION':
+      message = '这条语句会修改数据，只读查询已拒绝。如确需修改，请改用 mysql_execute。';
+      break;
+    case 'ECONNREFUSED':
+      message = `连不上 ${where}（连接被拒绝）。请确认 MySQL 已启动、主机和端口填写正确。`;
+      break;
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+      message = `找不到主机「${conn.host}」，请检查主机地址。`;
+      break;
+    case 'ETIMEDOUT':
+      message = `连接 ${where} 超时。请检查网络、防火墙或白名单设置。`;
+      break;
+    case 'PROTOCOL_SEQUENCE_TIMEOUT':
+    case 'ER_QUERY_TIMEOUT':
+    case 'ER_QUERY_INTERRUPTED':
+      if (kind === 'write') {
+        message = '等待超时，插件已断开连接，但这条修改在数据库里可能已经执行或仍在执行，结果未知。请先用 mysql_query 查询确认，不要直接重试。';
+        userCode = 'UNKNOWN_OUTCOME';
+      } else {
+        message = 'SQL 执行超时。请加上 WHERE / LIMIT 缩小范围，或检查是否有锁等待。';
+      }
+      break;
+    case 'PROTOCOL_CONNECTION_LOST':
+      if (kind === 'write') {
+        message = `与 ${where} 的连接中途断开，这条修改可能已经执行，结果未知。请先用 mysql_query 查询确认，不要直接重试。`;
+        userCode = 'UNKNOWN_OUTCOME';
+      } else {
+        message = `与 ${where} 的连接被断开。请确认主机和端口指向 MySQL 服务、网络可达，以及服务器是否要求加密连接。`;
+      }
+      break;
+    case 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED':
+      message = 'MySQL 8 的登录方式（caching_sha2_password）在不加密连接上需要服务器公钥才能安全地发送密码。请任选其一：在数据库开启 SSL 并把「加密连接」改成加密；或在插件设置里粘贴服务器公钥（在数据库上执行 SHOW STATUS LIKE \'Caching_sha2_password_rsa_public_key\' 获取）；或把这个账号改为 mysql_native_password 认证。';
+      userCode = 'AUTH_NEEDS_PUBLIC_KEY';
+      break;
+    case 'HANDSHAKE_NO_SSL_SUPPORT':
+      message = `这台 MySQL 服务器（${where}）没有开启加密连接（SSL）。请在插件设置里把「加密连接」改成「不加密」，或先在数据库控制台开启 SSL。`;
+      break;
+    case 'DEPTH_ZERO_SELF_SIGNED_CERT':
+    case 'SELF_SIGNED_CERT_IN_CHAIN':
+    case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':
+    case 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY':
+    case 'CERT_HAS_EXPIRED':
+    case 'ERR_TLS_CERT_ALTNAME_INVALID':
+      message = `服务器的加密证书没有通过校验（${raw}）。云数据库和 MySQL 自动生成的证书通常不是公共机构签发的，请把「加密连接」改成「加密但不校验证书」。`;
+      break;
+    case 'HANDSHAKE_SSL_ERROR':
+      message = `加密握手失败（${raw}）。请在插件设置里调整「加密连接」选项。`;
+      break;
+    default:
+      message = code && String(code).startsWith('ER_') ? `MySQL 报错：${raw}` : `数据库操作失败：${raw}`;
+  }
+  const e = new UserError(message, userCode);
+  e.mysql = { code, errno: err && err.errno, sqlState: err && err.sqlState };
+  return e;
+}
+
+// ---------- 分发 ----------
+
+const METHODS = {
+  'db/ping': ping,
+  'db/schema': schema,
+  'db/query': query,
+  'db/execute': execute,
+  'db/export': exportCsv,
+  // 带 -enc 的方法与上面相同，只是宿主会额外注入字段密钥；仅在用到加密字段时使用。
+  'db/query-enc': query,
+  'db/execute-enc': execute,
+  'db/export-enc': exportCsv,
+  'db/decrypt-check': decryptCheck,
+  'export/cancel': exportCancel,
+};
+
+async function handle(request) {
+  const fn = METHODS[request.method];
+  if (!fn) {
+    reply({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } });
+    return;
+  }
+  try {
+    const result = await fn(request);
+    reply({ jsonrpc: '2.0', id: request.id, result });
+  } catch (err) {
+    // 业务错误作为正常结果返回（带 __error），让 main.js 能区分“插件明确报错”和“宿主超时/取消”。
+    const userErr = err instanceof UserError ? err : new UserError('插件内部错误：' + String(err && err.message), 'PLUGIN_INTERNAL');
+    reply({
+      jsonrpc: '2.0',
+      id: request.id,
+      result: { __error: { message: userErr.message, errorCode: userErr.userCode, mysql: userErr.mysql } },
+    });
+  }
+}
+
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  let request;
+  try {
+    request = JSON.parse(line);
+  } catch {
+    reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    return;
+  }
+  if (!request || request.id === undefined) return; // 忽略通知
+  handle(request);
+});

@@ -1,0 +1,12 @@
+{
+  "name": "mysql-vault-worker-build",
+  "private": true,
+  "description": "仅用于开发期把 MySQL 驱动预打包成 node/worker.cjs；安装插件时不会执行 npm。",
+  "scripts": {
+    "build": "esbuild src/worker.js --bundle --platform=node --target=node20 --format=cjs --legal-comments=eof --outfile=node/worker.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "mysql2": "^3.11.0"
+  }
+}
