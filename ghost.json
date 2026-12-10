@@ -6,11 +6,12 @@
   "icon": "assets/icon.png",
   "description": "让 AI 查询、修改和导出 MySQL 数据库，支持自动解密 AES 加密字段。数据库密码和字段密钥由 Cindy 加密保管，不会出现在对话里。",
   "whenToUse": "需要查询、统计、分析 MySQL 数据库里的数据，查看表结构，新增、更新、删除记录，修改表结构，或把查询结果导出成文件给 pandas 等脚本分析时找我",
-  "version": "1.7.0",
-  "releaseNotes": "连接信息里新增两个可选项：「额外可查看的库」和「数据字典」。填了数据字典，查表结构时会自动合并里面的中文名、用途、取值含义和已知的坑；新增 mysql_dictionary 工具，用来登记新表、修改或取消说明。mysql_schema 支持「库名.表名」、按库列出（database）和按名称查找（pattern），库里空注释和视图的 VIEW 不再当成说明。",
+  "version": "1.7.1",
+  "releaseNotes": "插件改为从 GitHub Release 检查更新：导入这一版后，以后有新版本可以在插件设置页里直接检查并安装，不用再手动下载导入。功能与 1.7.0 相同（数据字典、额外可查看的库、mysql_dictionary 登记工具）。",
   "entry": "main.js",
   "command": "mysql",
   "settingsHtml": "settings.html",
+  "githubRelease": "goolke/cindy-mysql",
   "tools": [
     {
       "name": "mysql_ping",
