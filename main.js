@@ -10,6 +10,7 @@ const TOOL_METHODS = {
   mysql_query: 'db/query',
   mysql_execute: 'db/execute',
   mysql_export: 'db/export',
+  mysql_dictionary: 'db/dictionary',
 };
 
 class PluginError extends Error {
@@ -30,6 +31,8 @@ async function loadConn() {
     serverPublicKey: typeof cfg.serverPublicKey === 'string' ? cfg.serverPublicKey : '',
     base64Style: cfg.base64Style === 'plain' ? 'plain' : 'mysql',
     encryptedColumns: Array.isArray(cfg.encryptedColumns) ? cfg.encryptedColumns : [],
+    extraDatabases: Array.isArray(cfg.extraDatabases) ? cfg.extraDatabases : [],
+    guideTable: typeof cfg.guideTable === 'string' ? cfg.guideTable : '',
   };
 }
 
@@ -51,13 +54,19 @@ async function savedSecrets() {
 function buildParams(tool, args, conn, callId) {
   args = args || {};
   const ctx = args.session_context || null;
-  if (tool === 'mysql_schema') return { conn, table: args.table };
+  if (tool === 'mysql_schema') return { conn, table: args.table, database: args.database, pattern: args.pattern };
   if (tool === 'mysql_query') return { conn, sql: args.sql, values: args.params, encryptParams: args.encrypt_params, maxRows: args.max_rows };
   if (tool === 'mysql_execute') {
     if (ctx && ctx.workdir_is_read_only) {
       throw new PluginError('当前任务处于只读模式（例如计划模式），不能修改数据库。', 'MYSQL_READ_ONLY_TASK');
     }
     return { conn, sql: args.sql, values: args.params, encryptParams: args.encrypt_params };
+  }
+  if (tool === 'mysql_dictionary') {
+    if (ctx && ctx.workdir_is_read_only) {
+      throw new PluginError('当前任务处于只读模式（例如计划模式），不能修改数据字典。', 'MYSQL_READ_ONLY_TASK');
+    }
+    return { conn, action: args.action, table: args.table, column: args.column, cn_name: args.cn_name, note: args.note, pitfall: args.pitfall };
   }
   if (tool === 'mysql_export') {
     if (!ctx || !ctx.workdir || !ctx.workdir_is_local) {
@@ -161,7 +170,7 @@ cindy.onHostMessage(async function (msg) {
       let code = r.code;
       let message = r.message || '数据库调用失败，请稍后重试或在插件设置里点「测试连接」排查。';
       // 修改数据时，宿主超时、取消或进程异常意味着插件没拿到结果，但数据库里可能已经执行。
-      if (method === 'db/execute' && !r.fromWorker && !NOT_SENT.test(r.code)) {
+      if ((method === 'db/execute' || method === 'db/dictionary') && !r.fromWorker && !NOT_SENT.test(r.code)) {
         code = 'MYSQL_UNKNOWN_OUTCOME';
         message = '插件没有拿到这条修改的执行结果（' + (r.message || '调用中断') + '）。修改可能已经在数据库里执行，请先用 mysql_query 查询确认，不要直接重试。';
       }

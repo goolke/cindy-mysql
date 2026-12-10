@@ -75,7 +75,37 @@ function readConnParams(params) {
   const serverPublicKey = typeof c.serverPublicKey === 'string' && c.serverPublicKey.includes('BEGIN PUBLIC KEY')
     ? c.serverPublicKey.trim() : '';
   const b64Style = c.base64Style === 'plain' ? 'plain' : 'mysql';
-  return { host, port, user, database, sslMode, serverPublicKey, b64Style, encrypted: parseEncryptedColumns(c.encryptedColumns) };
+  return {
+    host, port, user, database, sslMode, serverPublicKey, b64Style,
+    encrypted: parseEncryptedColumns(c.encryptedColumns),
+    extraDatabases: parseExtraDatabases(c.extraDatabases, database),
+    guideTable: parseGuideTable(c.guideTable, database),
+  };
+}
+
+// 额外可查看的库：mysql_schema 除默认库外还能列出、查看这些库的表。
+function parseExtraDatabases(list, database) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set([database.toLowerCase()]);
+  const out = [];
+  for (const raw of list.slice(0, 20)) {
+    const s = String(raw || '').trim().replace(/`/g, '');
+    if (!s || !IDENT.test(s) || seen.has(s.toLowerCase())) continue;
+    seen.add(s.toLowerCase());
+    out.push(s);
+  }
+  return out;
+}
+
+// 数据字典：「库名.表名」或「表名」（默认库）。表结构约定见 README。
+function parseGuideTable(raw, database) {
+  const s = String(raw || '').trim().replace(/`/g, '');
+  if (!s) return null;
+  const parts = s.split('.');
+  const db = parts.length === 2 ? parts[0] : database;
+  const table = parts.length === 2 ? parts[1] : parts[0];
+  if (parts.length > 2 || !IDENT.test(db) || !IDENT.test(table)) return null;
+  return { db, table };
 }
 
 function secretOf(request, key) {
@@ -547,53 +577,326 @@ async function ping(request) {
   });
 }
 
-async function schema(request) {
-  const table = request.params && request.params.table ? String(request.params.table).trim() : '';
-  return withConnection(request, async (c, conn) => {
-    const encList = conn.encrypted.map((r) => (r.table ? `${r.table}.${r.column}` : `*.${r.column}`));
-    if (!table) {
-      const rows = await runSimple(c,
-        `SELECT TABLE_NAME AS name, TABLE_TYPE AS type, ENGINE AS engine,
-                TABLE_ROWS AS approxRows, TABLE_COMMENT AS comment
-           FROM information_schema.TABLES
-          WHERE TABLE_SCHEMA = DATABASE()
-          ORDER BY TABLE_NAME
-          LIMIT 1000`);
+// ---------- 表结构 + 数据字典 ----------
+
+const SCHEMA_LIST_LIMIT = 1000;
+
+function qid(name) {
+  return '`' + String(name).replace(/`/g, '``') + '`';
+}
+
+// 库里的注释：空串和视图固定的 'VIEW' 都当作没有注释。
+function cleanComment(text, isView) {
+  const s = String(text || '').trim();
+  if (!s || (isView && s === 'VIEW')) return undefined;
+  return s;
+}
+
+function likePattern(pattern) {
+  return '%' + String(pattern).replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+}
+
+function guideKey(db, table, column) {
+  return [db, table, column || ''].map((x) => String(x).toLowerCase()).join('\u0000');
+}
+
+// 读数据字典。读取失败不影响表结构结果，只返回一句提示。
+async function loadGuide(c, conn, dbs, table) {
+  const empty = { notes: new Map(), registered: new Set(), warning: undefined };
+  if (!conn.guideTable) return empty;
+  const g = conn.guideTable;
+  try {
+    const where = ['db_name IN (' + dbs.map(() => '?').join(',') + ')'];
+    const values = dbs.slice();
+    if (table) { where.push('table_name = ?'); values.push(table); }
+    const rows = await runSimple(c,
+      `SELECT db_name, table_name, column_name, cn_name, note, pitfall, verified_at
+         FROM ${qid(g.db)}.${qid(g.table)}
+        WHERE ${where.join(' AND ')}
+        LIMIT 20000`, values);
+    const notes = new Map();
+    const registered = new Set();
+    for (const r of rows) {
+      const col = r.column_name || '';
+      notes.set(guideKey(r.db_name, r.table_name, col), {
+        cnName: r.cn_name || undefined,
+        note: r.note || undefined,
+        pitfall: r.pitfall || undefined,
+        verifiedAt: r.verified_at ? String(r.verified_at).slice(0, 10) : undefined,
+      });
+      if (!col) registered.add(guideKey(r.db_name, r.table_name));
+    }
+    return { notes, registered, warning: undefined };
+  } catch (err) {
+    return { ...empty, warning: `数据字典 ${g.db}.${g.table} 读取失败（${String((err && err.message) || err).slice(0, 200)}），下面只有库里的注释。` };
+  }
+}
+
+function allowedDatabases(conn) {
+  return [conn.database, ...conn.extraDatabases];
+}
+
+function resolveDatabase(conn, name) {
+  const want = String(name || '').trim().replace(/`/g, '');
+  const hit = allowedDatabases(conn).find((d) => d.toLowerCase() === want.toLowerCase());
+  if (!hit) {
+    const extra = conn.extraDatabases.length ? '，以及额外配置的 ' + conn.extraDatabases.join('、') : '';
+    throw new UserError(`不能查看库「${want}」：mysql_schema 只能查看默认库 ${conn.database}${extra}。需要的话请在插件设置的连接信息里把它加到「额外可查看的库」。`);
+  }
+  return hit;
+}
+
+async function listTables(c, db, pattern) {
+  const where = ['TABLE_SCHEMA = ?'];
+  const values = [db];
+  if (pattern) { where.push('TABLE_NAME LIKE ?'); values.push(likePattern(pattern)); }
+  return runSimple(c,
+    `SELECT TABLE_NAME AS name, TABLE_TYPE AS type, ENGINE AS engine, TABLE_ROWS AS approxRows,
+            TABLE_COMMENT AS comment, CREATE_TIME AS createTime
+       FROM information_schema.TABLES
+      WHERE ${where.join(' AND ')}
+      ORDER BY TABLE_NAME
+      LIMIT ${SCHEMA_LIST_LIMIT + 1}`, values);
+}
+
+function shapeTableRow(r, db, conn, guide, withCreateTime) {
+  const isView = r.type === 'VIEW';
+  const n = guide.notes.get(guideKey(db, r.name)) || {};
+  return {
+    name: db === conn.database ? r.name : `${db}.${r.name}`,
+    type: isView ? 'VIEW' : undefined,
+    approxRows: isView ? undefined : r.approxRows,
+    comment: n.cnName || cleanComment(r.comment, isView),
+    note: n.note,
+    hasPitfall: n.pitfall ? true : undefined,
+    registered: conn.guideTable && db !== conn.database ? guide.registered.has(guideKey(db, r.name)) : undefined,
+    createTime: withCreateTime ? r.createTime || undefined : undefined,
+  };
+}
+
+async function schemaList(c, conn, database, pattern) {
+  const guideOn = Boolean(conn.guideTable);
+  // 指定了库：列出这个库的全部表（不管是否登记），按建表时间从新到旧，方便找新建的表。
+  if (database) {
+    const db = resolveDatabase(conn, database);
+    const guide = await loadGuide(c, conn, [db]);
+    const rows = await listTables(c, db, pattern);
+    const truncated = rows.length > SCHEMA_LIST_LIMIT;
+    const list = rows.slice(0, SCHEMA_LIST_LIMIT)
+      .sort((a, b) => String(b.createTime || '').localeCompare(String(a.createTime || '')))
+      .map((r) => shapeTableRow(r, db, conn, guide, true));
+    const hints = [];
+    if (guideOn && db !== conn.database) hints.push('registered=false 的表没有在数据字典里登记，可能是临时表或已过期，使用前先确认来源。要长期使用的表可以用 mysql_dictionary 登记。');
+    if (truncated) hints.push(`超过 ${SCHEMA_LIST_LIMIT} 张，只返回了前 ${SCHEMA_LIST_LIMIT} 张，请用 pattern 按名称筛选。`);
+    if (guide.warning) hints.push(guide.warning);
+    return { kind: 'tables', database: db, count: list.length, truncated: truncated || undefined, hints: hints.length ? hints : undefined, tables: list };
+  }
+
+  // 默认：默认库全部表 + 额外库里登记过的表（没配置数据字典时额外库全部列出）。
+  const dbs = allowedDatabases(conn);
+  const guide = await loadGuide(c, conn, dbs);
+  const tables = [];
+  const summary = [];
+  let truncated = false;
+  for (const db of dbs) {
+    const rows = await listTables(c, db, pattern);
+    if (rows.length > SCHEMA_LIST_LIMIT) truncated = true;
+    const all = rows.slice(0, SCHEMA_LIST_LIMIT);
+    const onlyRegistered = guideOn && db !== conn.database;
+    const shown = onlyRegistered ? all.filter((r) => guide.registered.has(guideKey(db, r.name))) : all;
+    for (const r of shown) tables.push(shapeTableRow(r, db, conn, guide, false));
+    summary.push({ db, shown: shown.length, total: all.length, onlyRegistered });
+  }
+  const hints = [];
+  for (const s of summary) {
+    if (!s.onlyRegistered) {
+      hints.push(`${s.db}：${pattern ? '名称匹配的表' : '全部表'}都已列出。`);
+    } else if (s.total > s.shown) {
+      hints.push(`${s.db}：只列出在数据字典里登记过的表，库里还有未登记的表（多为临时表）没有列出，不代表库里只有这些表。要看全部：database="${s.db}"；按名称找：pattern="关键词"。未登记的表可能已过期，使用前先确认来源。`);
+    } else {
+      hints.push(`${s.db}：${pattern ? '名称匹配的表' : '全部表'}都已登记并列出。`);
+    }
+  }
+  if (guideOn) hints.push('comment 优先取数据字典里的中文名；hasPitfall=true 的表有已知的坑，传 table 查看详情。登记新表或修改说明用 mysql_dictionary。');
+  if (truncated) hints.push(`有的库超过 ${SCHEMA_LIST_LIMIT} 张表，只列出了前 ${SCHEMA_LIST_LIMIT} 张，请用 pattern 按名称筛选。`);
+  if (guide.warning) hints.push(guide.warning);
+  const encList = conn.encrypted.map((r) => (r.table ? `${r.table}.${r.column}` : `*.${r.column}`));
+  return {
+    kind: 'tables',
+    count: tables.length,
+    hints,
+    encryptedColumns: encList.length ? encList : undefined,
+    tables,
+  };
+}
+
+// 解析 table 参数：「表名」先找默认库，找不到再找额外库；「库名.表名」只允许默认库和额外库。
+async function locateTable(c, conn, raw) {
+  const s = String(raw).trim().replace(/`/g, '');
+  const dot = s.indexOf('.');
+  if (dot > 0) {
+    const db = resolveDatabase(conn, s.slice(0, dot));
+    return { db, table: s.slice(dot + 1) };
+  }
+  const dbs = allowedDatabases(conn);
+  const rows = await runSimple(c,
+    `SELECT TABLE_SCHEMA AS db FROM information_schema.TABLES
+      WHERE TABLE_NAME = ? AND TABLE_SCHEMA IN (${dbs.map(() => '?').join(',')})`, [s, ...dbs]);
+  const found = rows.map((r) => r.db);
+  if (found.some((d) => d === conn.database) || found.length === 0) return { db: conn.database, table: s, alsoIn: found.filter((d) => d !== conn.database) };
+  return { db: found[0], table: s, alsoIn: found.slice(1) };
+}
+
+async function schemaTable(c, conn, rawTable) {
+  const { db, table, alsoIn } = await locateTable(c, conn, rawTable);
+  const [info] = await runSimple(c,
+    `SELECT TABLE_TYPE AS type, TABLE_ROWS AS approxRows, TABLE_COMMENT AS comment, CREATE_TIME AS createTime
+       FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`, [db, table]);
+  if (!info) {
+    const where = db === conn.database ? '当前数据库' : `库 ${db}`;
+    throw new UserError(`${where}里没有找到表「${table}」。可以先不带 table 调用 mysql_schema 查看表清单，或用 pattern 按名称查找。`);
+  }
+  const columns = await runSimple(c,
+    `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
+            COLUMN_KEY AS \`key\`, COLUMN_DEFAULT AS \`default\`, EXTRA AS extra, COLUMN_COMMENT AS comment
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+      ORDER BY ORDINAL_POSITION`, [db, table]);
+  const idx = await runSimple(c,
+    `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique,
+            GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS columns
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+      GROUP BY INDEX_NAME, NON_UNIQUE`, [db, table]);
+  const guide = await loadGuide(c, conn, [db], table);
+  const isView = info.type === 'VIEW';
+  const t = guide.notes.get(guideKey(db, table)) || {};
+  const registered = conn.guideTable && db !== conn.database ? guide.registered.has(guideKey(db, table)) : undefined;
+  const hints = [];
+  if (conn.guideTable && registered === false && db !== conn.database) {
+    hints.push(`这张表没有在数据字典里登记，可能是临时表或已过期（建表时间 ${info.createTime || '未知'}），使用前先确认来源。如果是要长期使用的表，可以用 mysql_dictionary 登记。`);
+  }
+  if (alsoIn && alsoIn.length) hints.push(`库 ${alsoIn.join('、')} 里也有同名表，这里返回的是 ${db} 的；要看别的库请写成「库名.表名」。`);
+  if (guide.warning) hints.push(guide.warning);
+  return {
+    kind: 'table',
+    database: db,
+    table,
+    type: isView ? 'VIEW' : undefined,
+    approxRows: isView ? undefined : info.approxRows,
+    comment: t.cnName || cleanComment(info.comment, isView),
+    note: t.note,
+    pitfall: t.pitfall,
+    verifiedAt: t.verifiedAt,
+    registered,
+    createTime: db !== conn.database ? info.createTime || undefined : undefined,
+    hints: hints.length ? hints : undefined,
+    columns: columns.map((r) => {
+      const n = guide.notes.get(guideKey(db, table, r.name)) || {};
       return {
-        kind: 'tables',
-        count: rows.length,
-        encryptedColumns: encList.length ? encList : undefined,
-        tables: rows.map((r) => ({ ...r, comment: r.comment || undefined })),
-      };
-    }
-    const columns = await runSimple(c,
-      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
-              COLUMN_KEY AS \`key\`, COLUMN_DEFAULT AS \`default\`, EXTRA AS extra, COLUMN_COMMENT AS comment
-         FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
-        ORDER BY ORDINAL_POSITION`, [table]);
-    if (columns.length === 0) {
-      throw new UserError(`当前数据库里没有找到表「${table}」。可以先不带 table 调用 mysql_schema 查看表清单。`);
-    }
-    const idx = await runSimple(c,
-      `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique,
-              GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS columns
-         FROM information_schema.STATISTICS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
-        GROUP BY INDEX_NAME, NON_UNIQUE`, [table]);
-    return {
-      kind: 'table',
-      table,
-      columns: columns.map((r) => ({
-        ...r,
-        comment: r.comment || undefined,
-        extra: r.extra || undefined,
+        name: r.name,
+        type: r.type,
+        nullable: r.nullable,
         key: r.key || undefined,
-        encrypted: ruleMatches(conn.encrypted, conn, null, table, r.name) ? true : undefined,
-      })),
-      indexes: idx.map((r) => ({ name: r.name, unique: Number(r.nonUnique) === 0, columns: String(r.columns).split(',') })),
-    };
+        default: r.default,
+        extra: r.extra || undefined,
+        comment: n.cnName || cleanComment(r.comment, false),
+        note: n.note,
+        pitfall: n.pitfall,
+        encrypted: ruleMatches(conn.encrypted, conn, db, table, r.name) ? true : undefined,
+      };
+    }),
+    indexes: idx.map((r) => ({ name: r.name, unique: Number(r.nonUnique) === 0, columns: String(r.columns).split(',') })),
+  };
+}
+
+async function schema(request) {
+  const p = request.params || {};
+  const table = p.table ? String(p.table).trim() : '';
+  const database = p.database ? String(p.database).trim() : '';
+  const pattern = p.pattern ? String(p.pattern).trim().slice(0, 64) : '';
+  return withConnection(request, async (c, conn) => {
+    if (table) return schemaTable(c, conn, table);
+    return schemaList(c, conn, database, pattern);
   });
+}
+
+// ---------- 登记 / 更新数据字典 ----------
+
+const DICT_LIMITS = { cn_name: 100, note: 2000, pitfall: 2000 };
+
+async function dictionary(request) {
+  const p = request.params || {};
+  const action = p.action === 'remove' ? 'remove' : 'set';
+  const rawTable = p.table ? String(p.table).trim() : '';
+  const column = p.column ? String(p.column).trim().replace(/`/g, '') : '';
+  if (!rawTable) throw new UserError('请传 table（表名或「库名.表名」）。');
+  if (column && !IDENT.test(column)) throw new UserError('column 字段名格式不对。');
+  const fields = {};
+  for (const k of Object.keys(DICT_LIMITS)) {
+    if (p[k] === undefined || p[k] === null) continue;
+    const v = String(p[k]).trim();
+    if (v.length > DICT_LIMITS[k]) throw new UserError(`${k} 太长了（上限 ${DICT_LIMITS[k]} 字），请精简；表级 note 只写一句话。`);
+    fields[k] = v; // 空字符串表示清空
+  }
+  if (action === 'set' && Object.keys(fields).length === 0) {
+    throw new UserError('登记时至少要给 cn_name、note、pitfall 中的一项。');
+  }
+  return withConnection(request, async (c, conn) => {
+    if (!conn.guideTable) {
+      throw new UserError('还没有配置数据字典：请在插件设置的连接信息里填写「数据字典（库名.表名）」，并按插件说明建好这张表。', 'NOT_CONFIGURED');
+    }
+    const g = conn.guideTable;
+    const { db, table } = await locateTable(c, conn, rawTable);
+    const where = `${qid(g.db)}.${qid(g.table)}`;
+    if (action === 'remove') {
+      // 不带 column：取消这张表的全部登记（表级和字段级）；带 column：只删这个字段的说明。
+      const sql = column
+        ? `DELETE FROM ${where} WHERE db_name = ? AND table_name = ? AND column_name = ?`
+        : `DELETE FROM ${where} WHERE db_name = ? AND table_name = ?`;
+      const r = await runSimple(c, sql, column ? [db, table, column] : [db, table], WRITE_TIMEOUT_MS);
+      return { kind: 'dictionary', action, database: db, table, column: column || undefined, removedRows: r.affectedRows };
+    }
+    const [exists] = await runSimple(c,
+      'SELECT 1 AS ok FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [db, table]);
+    if (!exists) throw new UserError(`库 ${db} 里没有表「${table}」，请先用 mysql_schema 确认表名。`);
+    if (column) {
+      const [col] = await runSimple(c,
+        'SELECT 1 AS ok FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?', [db, table, column]);
+      if (!col) throw new UserError(`表 ${db}.${table} 里没有字段「${column}」，请先用 mysql_schema 确认字段名。`);
+    }
+    // 只覆盖本次给出的项；空字符串清空为 NULL；复核日期更新为今天。
+    const val = (k) => (k in fields ? (fields[k] === '' ? null : fields[k]) : null);
+    const has = (k) => (k in fields ? 1 : 0);
+    await runSimple(c,
+      `INSERT INTO ${where} (db_name, table_name, column_name, cn_name, note, pitfall, verified_at)
+       VALUES (?, ?, ?, ?, ?, ?, CURDATE())
+       ON DUPLICATE KEY UPDATE
+         cn_name = IF(?, ?, cn_name),
+         note = IF(?, ?, note),
+         pitfall = IF(?, ?, pitfall),
+         verified_at = CURDATE()`,
+      [db, table, column, val('cn_name'), val('note'), val('pitfall'),
+        has('cn_name'), val('cn_name'), has('note'), val('note'), has('pitfall'), val('pitfall')],
+      WRITE_TIMEOUT_MS);
+    const [row] = await runSimple(c,
+      `SELECT cn_name, note, pitfall, verified_at FROM ${where} WHERE db_name = ? AND table_name = ? AND column_name = ?`,
+      [db, table, column]);
+    return {
+      kind: 'dictionary',
+      action,
+      database: db,
+      table,
+      column: column || undefined,
+      saved: row ? {
+        cnName: row.cn_name || undefined,
+        note: row.note || undefined,
+        pitfall: row.pitfall || undefined,
+        verifiedAt: row.verified_at ? String(row.verified_at).slice(0, 10) : undefined,
+      } : undefined,
+      hint: column || db === conn.database ? undefined : '这张表已登记，之后不带参数调用 mysql_schema 就能在表清单里看到它。',
+    };
+  }, 'write');
 }
 
 async function query(request) {
@@ -1086,6 +1389,7 @@ const METHODS = {
   'db/query': query,
   'db/execute': execute,
   'db/export': exportCsv,
+  'db/dictionary': dictionary,
   // 带 -enc 的方法与上面相同，只是宿主会额外注入字段密钥；仅在用到加密字段时使用。
   'db/query-enc': query,
   'db/execute-enc': execute,

@@ -6,8 +6,8 @@
   "icon": "assets/icon.png",
   "description": "让 AI 查询、修改和导出 MySQL 数据库，支持自动解密 AES 加密字段。数据库密码和字段密钥由 Cindy 加密保管，不会出现在对话里。",
   "whenToUse": "需要查询、统计、分析 MySQL 数据库里的数据，查看表结构，新增、更新、删除记录，修改表结构，或把查询结果导出成文件给 pandas 等脚本分析时找我",
-  "version": "1.6.1",
-  "releaseNotes": "插件名称改为 MySQL，并换上新图标。功能没有变化。",
+  "version": "1.7.0",
+  "releaseNotes": "连接信息里新增两个可选项：「额外可查看的库」和「数据字典」。填了数据字典，查表结构时会自动合并里面的中文名、用途、取值含义和已知的坑；新增 mysql_dictionary 工具，用来登记新表、修改或取消说明。mysql_schema 支持「库名.表名」、按库列出（database）和按名称查找（pattern），库里空注释和视图的 VIEW 不再当成说明。",
   "entry": "main.js",
   "command": "mysql",
   "settingsHtml": "settings.html",
@@ -22,13 +22,21 @@
     },
     {
       "name": "mysql_schema",
-      "description": "查看数据库结构。不传 table 时返回当前库所有表（类型、引擎、估算行数、注释）；传 table 时返回该表的字段（类型、可空、主键、默认值、注释）和索引。写 SQL 前先用它确认真实的表名和字段名。 配置为加密字段的列会标 encrypted:true，查询时自动解密。",
+      "description": "查看数据库结构，写 SQL 前先用它确认真实的表名、字段名和含义。不传 table 时返回表清单（中文名、一句话用途、估算行数），并在 hints 里说明每个库是否全部列出；传 table 时返回该表的用途、已知的坑、字段（类型、可空、主键、默认值、中文名、取值含义）和索引。配置了数据字典时，comment/note/pitfall 会合并数据字典里的内容；额外库默认只列出数据字典里登记过的表，这不代表库里只有这些表，要看全部用 database，按名称找用 pattern，未登记的表也可以直接按「库名.表名」查看。hasPitfall=true 的表有已知的坑，用之前先传 table 看详情。配置为加密字段的列会标 encrypted:true，查询时自动解密。 登记新表或修改说明用 mysql_dictionary。",
       "parameters": {
         "type": "object",
         "properties": {
           "table": {
             "type": "string",
-            "description": "表名；省略则列出全部表"
+            "description": "表名或「库名.表名」；省略则列出表清单。只写表名时先找默认库，找不到再找额外可查看的库"
+          },
+          "database": {
+            "type": "string",
+            "description": "列出这个库的全部表（包括没登记的），按建表时间从新到旧；只能是默认库或额外可查看的库"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "按表名包含的关键词筛选表清单"
           }
         }
       }
@@ -163,6 +171,46 @@
           "sql"
         ]
       }
+    },
+    {
+      "name": "mysql_dictionary",
+      "description": "登记或更新数据字典（插件设置里配置的说明表）：给表或字段写中文名、用途/取值含义和已知的坑，mysql_schema 会自动合并这些说明；额外库里的表登记后才会出现在默认表清单里。只覆盖本次给出的项，传空字符串表示清空该项，复核日期自动更新为今天。写之前先用 mysql_schema 看清表结构和数据，必要时用 mysql_query 核对取值，不要凭表名猜含义；表级 note 只写一句话（用途 + 一行代表什么 + 负责人或更新方式），只跟这张表或这个字段有关的坑写进 pitfall；不要写密钥、明文手机号等敏感值。批量登记前先把要写的内容列给用户确认。action=remove 不带 column 时取消整张表的登记（表级和字段级说明一起删），带 column 时只删该字段的说明。没有配置数据字典时会报错。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "description": "表名或「库名.表名」；只能是默认库或额外可查看的库里已存在的表"
+          },
+          "column": {
+            "type": "string",
+            "description": "字段名；省略表示表级说明"
+          },
+          "cn_name": {
+            "type": "string",
+            "description": "中文名，20 字以内为宜"
+          },
+          "note": {
+            "type": "string",
+            "description": "表：一句话用途 + 一行代表什么 + 负责人/更新方式；字段：取值含义"
+          },
+          "pitfall": {
+            "type": "string",
+            "description": "已知的坑，没有就不传"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "set",
+              "remove"
+            ],
+            "description": "set 登记或更新（默认）；remove 取消登记"
+          }
+        },
+        "required": [
+          "table"
+        ]
+      }
     }
   ],
   "node": {
@@ -181,6 +229,7 @@
           "db/query",
           "db/execute",
           "db/export",
+          "db/dictionary",
           "db/query-enc",
           "db/execute-enc",
           "db/export-enc",

@@ -49,6 +49,8 @@ async function loadConfig() {
   $('ssl').value = cfg.ssl || 'off';
   $('encCols').value = Array.isArray(cfg.encryptedColumns) ? cfg.encryptedColumns.join('\n') : '';
   $('b64Style').value = cfg.base64Style === 'plain' ? 'plain' : 'mysql';
+  $('extraDbs').value = Array.isArray(cfg.extraDatabases) ? cfg.extraDatabases.join('\n') : '';
+  $('guideTable').value = cfg.guideTable || '';
 }
 
 async function saveConn() {
@@ -67,7 +69,22 @@ async function saveConn() {
     setStatus($('connStatus'), '服务器公钥格式不对，应以 -----BEGIN PUBLIC KEY----- 开头、-----END PUBLIC KEY----- 结尾', 'err');
     return false;
   }
+  const dbs = $('extraDbs').value.split(/[\n,，]/).map((s) => s.trim().replace(/`/g, '')).filter(Boolean);
+  const badDb = dbs.filter((s) => !/^[A-Za-z0-9_$\u0080-\uffff-]{1,64}$/.test(s));
+  if (badDb.length) {
+    setStatus($('connStatus'), '额外可查看的库名格式不对：' + badDb.join('、'), 'err');
+    return false;
+  }
+  const guide = $('guideTable').value.trim().replace(/`/g, '');
+  if (guide && !/^[^.\s]+\.[^.\s]+$/.test(guide)) {
+    setStatus($('connStatus'), '数据字典请写成「库名.表名」', 'err');
+    return false;
+  }
+  const extraDatabases = [...new Set(dbs)].slice(0, 20);
+  $('extraDbs').value = extraDatabases.join('\n');
   const res = await safeWrite({
+    extraDatabases,
+    guideTable: guide,
     host,
     port: port ? Number(port) : 3306,
     user: $('user').value.trim(),

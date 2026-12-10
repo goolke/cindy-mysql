@@ -3,7 +3,8 @@
 Cindy 插件 **MySQL**（插件 id `mysql-vault`）：让 AI 查询、修改和导出 MySQL 数据库，并能自动解密用 `AES_ENCRYPT` 加密的字段。
 
 - `mysql_ping`：测试连接，查看账号权限和安全提醒
-- `mysql_schema`：查看表结构
+- `mysql_schema`：查看表结构，可合并数据字典里的中文名、用途和已知的坑
+- `mysql_dictionary`：登记或更新数据字典（表和字段的中文名、用途、已知的坑），取消登记
 - `mysql_query`：只读查询（单条语句，只读事务）
 - `mysql_execute`：新增、更新、删除记录或修改表结构（拦截账号、授权类语句）
 - `mysql_export`：把查询结果导出成 CSV，附带 pandas 读取代码，数据不经过对话
@@ -15,6 +16,28 @@ Cindy 插件 **MySQL**（插件 id `mysql-vault`）：让 AI 查询、修改和�
 1. 从 [Releases](../../releases) 下载最新的 `mysql-vault-<版本>.cindy`，在 Cindy 里导入。
 2. 打开插件设置页，填写主机、端口、用户名、数据库名，保存数据库密码；有加密字段的话，再填加密列和字段解密密钥。
 3. 点“测试连接”确认能连上。
+
+## 数据字典（可选）
+
+库里的注释常常不全，也写不下「这张表一行代表什么」「这个字段有什么坑」。可以在库里建一张说明表作为数据字典，在插件设置的连接信息里填上「数据字典」（可选项），`mysql_schema` 返回表清单和字段时会自动合并：
+
+```sql
+CREATE TABLE guide_note (
+  db_name     VARCHAR(64)  NOT NULL,
+  table_name  VARCHAR(64)  NOT NULL,
+  column_name VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '空字符串=表级说明',
+  cn_name     VARCHAR(100) NULL COMMENT '中文名，优先于库里的注释',
+  note        TEXT NULL COMMENT '表：一句话用途；字段：取值含义',
+  pitfall     TEXT NULL COMMENT '已知的坑',
+  verified_at DATE NULL COMMENT '最近核对日期',
+  PRIMARY KEY (db_name, table_name, column_name)
+);
+```
+
+- 表清单只返回中文名和一句话用途，有坑的表标 `hasPitfall`；传 `table` 才返回坑和字段说明。
+- 「额外可查看的库」：默认库之外，`mysql_schema` 还能查看这些库。配置了数据字典时，额外库默认只列出在数据字典里登记过（有表级说明）的表，并在 `hints` 里提示还有未登记的表没列出；用 `database` 参数可以列出全部，用 `pattern` 按名称查找。
+- 数据字典读取失败时不影响查表结构，只在 `hints` 里提示。
+- 登记新表、修改或取消说明用 `mysql_dictionary`：只覆盖给出的项，复核日期自动更新为当天，表名和字段名会先核对是否真实存在（是否需要确认跟随任务的权限设置）。
 
 ## 目录
 

@@ -22417,7 +22417,39 @@ function readConnParams(params) {
   const sslMode = ["off", "verify", "no-verify"].includes(c.ssl) ? c.ssl : "off";
   const serverPublicKey = typeof c.serverPublicKey === "string" && c.serverPublicKey.includes("BEGIN PUBLIC KEY") ? c.serverPublicKey.trim() : "";
   const b64Style = c.base64Style === "plain" ? "plain" : "mysql";
-  return { host, port, user, database, sslMode, serverPublicKey, b64Style, encrypted: parseEncryptedColumns(c.encryptedColumns) };
+  return {
+    host,
+    port,
+    user,
+    database,
+    sslMode,
+    serverPublicKey,
+    b64Style,
+    encrypted: parseEncryptedColumns(c.encryptedColumns),
+    extraDatabases: parseExtraDatabases(c.extraDatabases, database),
+    guideTable: parseGuideTable(c.guideTable, database)
+  };
+}
+function parseExtraDatabases(list, database) {
+  if (!Array.isArray(list)) return [];
+  const seen = /* @__PURE__ */ new Set([database.toLowerCase()]);
+  const out = [];
+  for (const raw of list.slice(0, 20)) {
+    const s = String(raw || "").trim().replace(/`/g, "");
+    if (!s || !IDENT.test(s) || seen.has(s.toLowerCase())) continue;
+    seen.add(s.toLowerCase());
+    out.push(s);
+  }
+  return out;
+}
+function parseGuideTable(raw, database) {
+  const s = String(raw || "").trim().replace(/`/g, "");
+  if (!s) return null;
+  const parts = s.split(".");
+  const db = parts.length === 2 ? parts[0] : database;
+  const table = parts.length === 2 ? parts[1] : parts[0];
+  if (parts.length > 2 || !IDENT.test(db) || !IDENT.test(table)) return null;
+  return { db, table };
 }
 function secretOf(request, key) {
   const secrets = request && request.cindy && request.cindy.secrets;
@@ -22857,61 +22889,341 @@ async function ping(request) {
     };
   });
 }
-async function schema(request) {
-  const table = request.params && request.params.table ? String(request.params.table).trim() : "";
-  return withConnection(request, async (c, conn) => {
-    const encList = conn.encrypted.map((r) => r.table ? `${r.table}.${r.column}` : `*.${r.column}`);
-    if (!table) {
-      const rows = await runSimple(
-        c,
-        `SELECT TABLE_NAME AS name, TABLE_TYPE AS type, ENGINE AS engine,
-                TABLE_ROWS AS approxRows, TABLE_COMMENT AS comment
-           FROM information_schema.TABLES
-          WHERE TABLE_SCHEMA = DATABASE()
-          ORDER BY TABLE_NAME
-          LIMIT 1000`
-      );
-      return {
-        kind: "tables",
-        count: rows.length,
-        encryptedColumns: encList.length ? encList : void 0,
-        tables: rows.map((r) => ({ ...r, comment: r.comment || void 0 }))
-      };
+var SCHEMA_LIST_LIMIT = 1e3;
+function qid(name) {
+  return "`" + String(name).replace(/`/g, "``") + "`";
+}
+function cleanComment(text, isView) {
+  const s = String(text || "").trim();
+  if (!s || isView && s === "VIEW") return void 0;
+  return s;
+}
+function likePattern(pattern) {
+  return "%" + String(pattern).replace(/[\\%_]/g, (m) => "\\" + m) + "%";
+}
+function guideKey(db, table, column) {
+  return [db, table, column || ""].map((x) => String(x).toLowerCase()).join("\0");
+}
+async function loadGuide(c, conn, dbs, table) {
+  const empty = { notes: /* @__PURE__ */ new Map(), registered: /* @__PURE__ */ new Set(), warning: void 0 };
+  if (!conn.guideTable) return empty;
+  const g = conn.guideTable;
+  try {
+    const where = ["db_name IN (" + dbs.map(() => "?").join(",") + ")"];
+    const values = dbs.slice();
+    if (table) {
+      where.push("table_name = ?");
+      values.push(table);
     }
-    const columns = await runSimple(
+    const rows = await runSimple(
       c,
-      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
-              COLUMN_KEY AS \`key\`, COLUMN_DEFAULT AS \`default\`, EXTRA AS extra, COLUMN_COMMENT AS comment
-         FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
-        ORDER BY ORDINAL_POSITION`,
-      [table]
+      `SELECT db_name, table_name, column_name, cn_name, note, pitfall, verified_at
+         FROM ${qid(g.db)}.${qid(g.table)}
+        WHERE ${where.join(" AND ")}
+        LIMIT 20000`,
+      values
     );
-    if (columns.length === 0) {
-      throw new UserError(`\u5F53\u524D\u6570\u636E\u5E93\u91CC\u6CA1\u6709\u627E\u5230\u8868\u300C${table}\u300D\u3002\u53EF\u4EE5\u5148\u4E0D\u5E26 table \u8C03\u7528 mysql_schema \u67E5\u770B\u8868\u6E05\u5355\u3002`);
+    const notes = /* @__PURE__ */ new Map();
+    const registered = /* @__PURE__ */ new Set();
+    for (const r of rows) {
+      const col = r.column_name || "";
+      notes.set(guideKey(r.db_name, r.table_name, col), {
+        cnName: r.cn_name || void 0,
+        note: r.note || void 0,
+        pitfall: r.pitfall || void 0,
+        verifiedAt: r.verified_at ? String(r.verified_at).slice(0, 10) : void 0
+      });
+      if (!col) registered.add(guideKey(r.db_name, r.table_name));
     }
-    const idx = await runSimple(
+    return { notes, registered, warning: void 0 };
+  } catch (err) {
+    return { ...empty, warning: `\u6570\u636E\u5B57\u5178 ${g.db}.${g.table} \u8BFB\u53D6\u5931\u8D25\uFF08${String(err && err.message || err).slice(0, 200)}\uFF09\uFF0C\u4E0B\u9762\u53EA\u6709\u5E93\u91CC\u7684\u6CE8\u91CA\u3002` };
+  }
+}
+function allowedDatabases(conn) {
+  return [conn.database, ...conn.extraDatabases];
+}
+function resolveDatabase(conn, name) {
+  const want = String(name || "").trim().replace(/`/g, "");
+  const hit = allowedDatabases(conn).find((d) => d.toLowerCase() === want.toLowerCase());
+  if (!hit) {
+    const extra = conn.extraDatabases.length ? "\uFF0C\u4EE5\u53CA\u989D\u5916\u914D\u7F6E\u7684 " + conn.extraDatabases.join("\u3001") : "";
+    throw new UserError(`\u4E0D\u80FD\u67E5\u770B\u5E93\u300C${want}\u300D\uFF1Amysql_schema \u53EA\u80FD\u67E5\u770B\u9ED8\u8BA4\u5E93 ${conn.database}${extra}\u3002\u9700\u8981\u7684\u8BDD\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u7684\u8FDE\u63A5\u4FE1\u606F\u91CC\u628A\u5B83\u52A0\u5230\u300C\u989D\u5916\u53EF\u67E5\u770B\u7684\u5E93\u300D\u3002`);
+  }
+  return hit;
+}
+async function listTables(c, db, pattern) {
+  const where = ["TABLE_SCHEMA = ?"];
+  const values = [db];
+  if (pattern) {
+    where.push("TABLE_NAME LIKE ?");
+    values.push(likePattern(pattern));
+  }
+  return runSimple(
+    c,
+    `SELECT TABLE_NAME AS name, TABLE_TYPE AS type, ENGINE AS engine, TABLE_ROWS AS approxRows,
+            TABLE_COMMENT AS comment, CREATE_TIME AS createTime
+       FROM information_schema.TABLES
+      WHERE ${where.join(" AND ")}
+      ORDER BY TABLE_NAME
+      LIMIT ${SCHEMA_LIST_LIMIT + 1}`,
+    values
+  );
+}
+function shapeTableRow(r, db, conn, guide, withCreateTime) {
+  const isView = r.type === "VIEW";
+  const n = guide.notes.get(guideKey(db, r.name)) || {};
+  return {
+    name: db === conn.database ? r.name : `${db}.${r.name}`,
+    type: isView ? "VIEW" : void 0,
+    approxRows: isView ? void 0 : r.approxRows,
+    comment: n.cnName || cleanComment(r.comment, isView),
+    note: n.note,
+    hasPitfall: n.pitfall ? true : void 0,
+    registered: conn.guideTable && db !== conn.database ? guide.registered.has(guideKey(db, r.name)) : void 0,
+    createTime: withCreateTime ? r.createTime || void 0 : void 0
+  };
+}
+async function schemaList(c, conn, database, pattern) {
+  const guideOn = Boolean(conn.guideTable);
+  if (database) {
+    const db = resolveDatabase(conn, database);
+    const guide2 = await loadGuide(c, conn, [db]);
+    const rows = await listTables(c, db, pattern);
+    const truncated2 = rows.length > SCHEMA_LIST_LIMIT;
+    const list = rows.slice(0, SCHEMA_LIST_LIMIT).sort((a, b) => String(b.createTime || "").localeCompare(String(a.createTime || ""))).map((r) => shapeTableRow(r, db, conn, guide2, true));
+    const hints2 = [];
+    if (guideOn && db !== conn.database) hints2.push("registered=false \u7684\u8868\u6CA1\u6709\u5728\u6570\u636E\u5B57\u5178\u91CC\u767B\u8BB0\uFF0C\u53EF\u80FD\u662F\u4E34\u65F6\u8868\u6216\u5DF2\u8FC7\u671F\uFF0C\u4F7F\u7528\u524D\u5148\u786E\u8BA4\u6765\u6E90\u3002\u8981\u957F\u671F\u4F7F\u7528\u7684\u8868\u53EF\u4EE5\u7528 mysql_dictionary \u767B\u8BB0\u3002");
+    if (truncated2) hints2.push(`\u8D85\u8FC7 ${SCHEMA_LIST_LIMIT} \u5F20\uFF0C\u53EA\u8FD4\u56DE\u4E86\u524D ${SCHEMA_LIST_LIMIT} \u5F20\uFF0C\u8BF7\u7528 pattern \u6309\u540D\u79F0\u7B5B\u9009\u3002`);
+    if (guide2.warning) hints2.push(guide2.warning);
+    return { kind: "tables", database: db, count: list.length, truncated: truncated2 || void 0, hints: hints2.length ? hints2 : void 0, tables: list };
+  }
+  const dbs = allowedDatabases(conn);
+  const guide = await loadGuide(c, conn, dbs);
+  const tables = [];
+  const summary = [];
+  let truncated = false;
+  for (const db of dbs) {
+    const rows = await listTables(c, db, pattern);
+    if (rows.length > SCHEMA_LIST_LIMIT) truncated = true;
+    const all = rows.slice(0, SCHEMA_LIST_LIMIT);
+    const onlyRegistered = guideOn && db !== conn.database;
+    const shown = onlyRegistered ? all.filter((r) => guide.registered.has(guideKey(db, r.name))) : all;
+    for (const r of shown) tables.push(shapeTableRow(r, db, conn, guide, false));
+    summary.push({ db, shown: shown.length, total: all.length, onlyRegistered });
+  }
+  const hints = [];
+  for (const s of summary) {
+    if (!s.onlyRegistered) {
+      hints.push(`${s.db}\uFF1A${pattern ? "\u540D\u79F0\u5339\u914D\u7684\u8868" : "\u5168\u90E8\u8868"}\u90FD\u5DF2\u5217\u51FA\u3002`);
+    } else if (s.total > s.shown) {
+      hints.push(`${s.db}\uFF1A\u53EA\u5217\u51FA\u5728\u6570\u636E\u5B57\u5178\u91CC\u767B\u8BB0\u8FC7\u7684\u8868\uFF0C\u5E93\u91CC\u8FD8\u6709\u672A\u767B\u8BB0\u7684\u8868\uFF08\u591A\u4E3A\u4E34\u65F6\u8868\uFF09\u6CA1\u6709\u5217\u51FA\uFF0C\u4E0D\u4EE3\u8868\u5E93\u91CC\u53EA\u6709\u8FD9\u4E9B\u8868\u3002\u8981\u770B\u5168\u90E8\uFF1Adatabase="${s.db}"\uFF1B\u6309\u540D\u79F0\u627E\uFF1Apattern="\u5173\u952E\u8BCD"\u3002\u672A\u767B\u8BB0\u7684\u8868\u53EF\u80FD\u5DF2\u8FC7\u671F\uFF0C\u4F7F\u7528\u524D\u5148\u786E\u8BA4\u6765\u6E90\u3002`);
+    } else {
+      hints.push(`${s.db}\uFF1A${pattern ? "\u540D\u79F0\u5339\u914D\u7684\u8868" : "\u5168\u90E8\u8868"}\u90FD\u5DF2\u767B\u8BB0\u5E76\u5217\u51FA\u3002`);
+    }
+  }
+  if (guideOn) hints.push("comment \u4F18\u5148\u53D6\u6570\u636E\u5B57\u5178\u91CC\u7684\u4E2D\u6587\u540D\uFF1BhasPitfall=true \u7684\u8868\u6709\u5DF2\u77E5\u7684\u5751\uFF0C\u4F20 table \u67E5\u770B\u8BE6\u60C5\u3002\u767B\u8BB0\u65B0\u8868\u6216\u4FEE\u6539\u8BF4\u660E\u7528 mysql_dictionary\u3002");
+  if (truncated) hints.push(`\u6709\u7684\u5E93\u8D85\u8FC7 ${SCHEMA_LIST_LIMIT} \u5F20\u8868\uFF0C\u53EA\u5217\u51FA\u4E86\u524D ${SCHEMA_LIST_LIMIT} \u5F20\uFF0C\u8BF7\u7528 pattern \u6309\u540D\u79F0\u7B5B\u9009\u3002`);
+  if (guide.warning) hints.push(guide.warning);
+  const encList = conn.encrypted.map((r) => r.table ? `${r.table}.${r.column}` : `*.${r.column}`);
+  return {
+    kind: "tables",
+    count: tables.length,
+    hints,
+    encryptedColumns: encList.length ? encList : void 0,
+    tables
+  };
+}
+async function locateTable(c, conn, raw) {
+  const s = String(raw).trim().replace(/`/g, "");
+  const dot = s.indexOf(".");
+  if (dot > 0) {
+    const db = resolveDatabase(conn, s.slice(0, dot));
+    return { db, table: s.slice(dot + 1) };
+  }
+  const dbs = allowedDatabases(conn);
+  const rows = await runSimple(
+    c,
+    `SELECT TABLE_SCHEMA AS db FROM information_schema.TABLES
+      WHERE TABLE_NAME = ? AND TABLE_SCHEMA IN (${dbs.map(() => "?").join(",")})`,
+    [s, ...dbs]
+  );
+  const found = rows.map((r) => r.db);
+  if (found.some((d) => d === conn.database) || found.length === 0) return { db: conn.database, table: s, alsoIn: found.filter((d) => d !== conn.database) };
+  return { db: found[0], table: s, alsoIn: found.slice(1) };
+}
+async function schemaTable(c, conn, rawTable) {
+  const { db, table, alsoIn } = await locateTable(c, conn, rawTable);
+  const [info] = await runSimple(
+    c,
+    `SELECT TABLE_TYPE AS type, TABLE_ROWS AS approxRows, TABLE_COMMENT AS comment, CREATE_TIME AS createTime
+       FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+    [db, table]
+  );
+  if (!info) {
+    const where = db === conn.database ? "\u5F53\u524D\u6570\u636E\u5E93" : `\u5E93 ${db}`;
+    throw new UserError(`${where}\u91CC\u6CA1\u6709\u627E\u5230\u8868\u300C${table}\u300D\u3002\u53EF\u4EE5\u5148\u4E0D\u5E26 table \u8C03\u7528 mysql_schema \u67E5\u770B\u8868\u6E05\u5355\uFF0C\u6216\u7528 pattern \u6309\u540D\u79F0\u67E5\u627E\u3002`);
+  }
+  const columns = await runSimple(
+    c,
+    `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
+            COLUMN_KEY AS \`key\`, COLUMN_DEFAULT AS \`default\`, EXTRA AS extra, COLUMN_COMMENT AS comment
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+      ORDER BY ORDINAL_POSITION`,
+    [db, table]
+  );
+  const idx = await runSimple(
+    c,
+    `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique,
+            GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS columns
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+      GROUP BY INDEX_NAME, NON_UNIQUE`,
+    [db, table]
+  );
+  const guide = await loadGuide(c, conn, [db], table);
+  const isView = info.type === "VIEW";
+  const t = guide.notes.get(guideKey(db, table)) || {};
+  const registered = conn.guideTable && db !== conn.database ? guide.registered.has(guideKey(db, table)) : void 0;
+  const hints = [];
+  if (conn.guideTable && registered === false && db !== conn.database) {
+    hints.push(`\u8FD9\u5F20\u8868\u6CA1\u6709\u5728\u6570\u636E\u5B57\u5178\u91CC\u767B\u8BB0\uFF0C\u53EF\u80FD\u662F\u4E34\u65F6\u8868\u6216\u5DF2\u8FC7\u671F\uFF08\u5EFA\u8868\u65F6\u95F4 ${info.createTime || "\u672A\u77E5"}\uFF09\uFF0C\u4F7F\u7528\u524D\u5148\u786E\u8BA4\u6765\u6E90\u3002\u5982\u679C\u662F\u8981\u957F\u671F\u4F7F\u7528\u7684\u8868\uFF0C\u53EF\u4EE5\u7528 mysql_dictionary \u767B\u8BB0\u3002`);
+  }
+  if (alsoIn && alsoIn.length) hints.push(`\u5E93 ${alsoIn.join("\u3001")} \u91CC\u4E5F\u6709\u540C\u540D\u8868\uFF0C\u8FD9\u91CC\u8FD4\u56DE\u7684\u662F ${db} \u7684\uFF1B\u8981\u770B\u522B\u7684\u5E93\u8BF7\u5199\u6210\u300C\u5E93\u540D.\u8868\u540D\u300D\u3002`);
+  if (guide.warning) hints.push(guide.warning);
+  return {
+    kind: "table",
+    database: db,
+    table,
+    type: isView ? "VIEW" : void 0,
+    approxRows: isView ? void 0 : info.approxRows,
+    comment: t.cnName || cleanComment(info.comment, isView),
+    note: t.note,
+    pitfall: t.pitfall,
+    verifiedAt: t.verifiedAt,
+    registered,
+    createTime: db !== conn.database ? info.createTime || void 0 : void 0,
+    hints: hints.length ? hints : void 0,
+    columns: columns.map((r) => {
+      const n = guide.notes.get(guideKey(db, table, r.name)) || {};
+      return {
+        name: r.name,
+        type: r.type,
+        nullable: r.nullable,
+        key: r.key || void 0,
+        default: r.default,
+        extra: r.extra || void 0,
+        comment: n.cnName || cleanComment(r.comment, false),
+        note: n.note,
+        pitfall: n.pitfall,
+        encrypted: ruleMatches(conn.encrypted, conn, db, table, r.name) ? true : void 0
+      };
+    }),
+    indexes: idx.map((r) => ({ name: r.name, unique: Number(r.nonUnique) === 0, columns: String(r.columns).split(",") }))
+  };
+}
+async function schema(request) {
+  const p = request.params || {};
+  const table = p.table ? String(p.table).trim() : "";
+  const database = p.database ? String(p.database).trim() : "";
+  const pattern = p.pattern ? String(p.pattern).trim().slice(0, 64) : "";
+  return withConnection(request, async (c, conn) => {
+    if (table) return schemaTable(c, conn, table);
+    return schemaList(c, conn, database, pattern);
+  });
+}
+var DICT_LIMITS = { cn_name: 100, note: 2e3, pitfall: 2e3 };
+async function dictionary(request) {
+  const p = request.params || {};
+  const action = p.action === "remove" ? "remove" : "set";
+  const rawTable = p.table ? String(p.table).trim() : "";
+  const column = p.column ? String(p.column).trim().replace(/`/g, "") : "";
+  if (!rawTable) throw new UserError("\u8BF7\u4F20 table\uFF08\u8868\u540D\u6216\u300C\u5E93\u540D.\u8868\u540D\u300D\uFF09\u3002");
+  if (column && !IDENT.test(column)) throw new UserError("column \u5B57\u6BB5\u540D\u683C\u5F0F\u4E0D\u5BF9\u3002");
+  const fields = {};
+  for (const k of Object.keys(DICT_LIMITS)) {
+    if (p[k] === void 0 || p[k] === null) continue;
+    const v = String(p[k]).trim();
+    if (v.length > DICT_LIMITS[k]) throw new UserError(`${k} \u592A\u957F\u4E86\uFF08\u4E0A\u9650 ${DICT_LIMITS[k]} \u5B57\uFF09\uFF0C\u8BF7\u7CBE\u7B80\uFF1B\u8868\u7EA7 note \u53EA\u5199\u4E00\u53E5\u8BDD\u3002`);
+    fields[k] = v;
+  }
+  if (action === "set" && Object.keys(fields).length === 0) {
+    throw new UserError("\u767B\u8BB0\u65F6\u81F3\u5C11\u8981\u7ED9 cn_name\u3001note\u3001pitfall \u4E2D\u7684\u4E00\u9879\u3002");
+  }
+  return withConnection(request, async (c, conn) => {
+    if (!conn.guideTable) {
+      throw new UserError("\u8FD8\u6CA1\u6709\u914D\u7F6E\u6570\u636E\u5B57\u5178\uFF1A\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u7684\u8FDE\u63A5\u4FE1\u606F\u91CC\u586B\u5199\u300C\u6570\u636E\u5B57\u5178\uFF08\u5E93\u540D.\u8868\u540D\uFF09\u300D\uFF0C\u5E76\u6309\u63D2\u4EF6\u8BF4\u660E\u5EFA\u597D\u8FD9\u5F20\u8868\u3002", "NOT_CONFIGURED");
+    }
+    const g = conn.guideTable;
+    const { db, table } = await locateTable(c, conn, rawTable);
+    const where = `${qid(g.db)}.${qid(g.table)}`;
+    if (action === "remove") {
+      const sql = column ? `DELETE FROM ${where} WHERE db_name = ? AND table_name = ? AND column_name = ?` : `DELETE FROM ${where} WHERE db_name = ? AND table_name = ?`;
+      const r = await runSimple(c, sql, column ? [db, table, column] : [db, table], WRITE_TIMEOUT_MS);
+      return { kind: "dictionary", action, database: db, table, column: column || void 0, removedRows: r.affectedRows };
+    }
+    const [exists] = await runSimple(
       c,
-      `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique,
-              GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS columns
-         FROM information_schema.STATISTICS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
-        GROUP BY INDEX_NAME, NON_UNIQUE`,
-      [table]
+      "SELECT 1 AS ok FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+      [db, table]
+    );
+    if (!exists) throw new UserError(`\u5E93 ${db} \u91CC\u6CA1\u6709\u8868\u300C${table}\u300D\uFF0C\u8BF7\u5148\u7528 mysql_schema \u786E\u8BA4\u8868\u540D\u3002`);
+    if (column) {
+      const [col] = await runSimple(
+        c,
+        "SELECT 1 AS ok FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+        [db, table, column]
+      );
+      if (!col) throw new UserError(`\u8868 ${db}.${table} \u91CC\u6CA1\u6709\u5B57\u6BB5\u300C${column}\u300D\uFF0C\u8BF7\u5148\u7528 mysql_schema \u786E\u8BA4\u5B57\u6BB5\u540D\u3002`);
+    }
+    const val = (k) => k in fields ? fields[k] === "" ? null : fields[k] : null;
+    const has = (k) => k in fields ? 1 : 0;
+    await runSimple(
+      c,
+      `INSERT INTO ${where} (db_name, table_name, column_name, cn_name, note, pitfall, verified_at)
+       VALUES (?, ?, ?, ?, ?, ?, CURDATE())
+       ON DUPLICATE KEY UPDATE
+         cn_name = IF(?, ?, cn_name),
+         note = IF(?, ?, note),
+         pitfall = IF(?, ?, pitfall),
+         verified_at = CURDATE()`,
+      [
+        db,
+        table,
+        column,
+        val("cn_name"),
+        val("note"),
+        val("pitfall"),
+        has("cn_name"),
+        val("cn_name"),
+        has("note"),
+        val("note"),
+        has("pitfall"),
+        val("pitfall")
+      ],
+      WRITE_TIMEOUT_MS
+    );
+    const [row] = await runSimple(
+      c,
+      `SELECT cn_name, note, pitfall, verified_at FROM ${where} WHERE db_name = ? AND table_name = ? AND column_name = ?`,
+      [db, table, column]
     );
     return {
-      kind: "table",
+      kind: "dictionary",
+      action,
+      database: db,
       table,
-      columns: columns.map((r) => ({
-        ...r,
-        comment: r.comment || void 0,
-        extra: r.extra || void 0,
-        key: r.key || void 0,
-        encrypted: ruleMatches(conn.encrypted, conn, null, table, r.name) ? true : void 0
-      })),
-      indexes: idx.map((r) => ({ name: r.name, unique: Number(r.nonUnique) === 0, columns: String(r.columns).split(",") }))
+      column: column || void 0,
+      saved: row ? {
+        cnName: row.cn_name || void 0,
+        note: row.note || void 0,
+        pitfall: row.pitfall || void 0,
+        verifiedAt: row.verified_at ? String(row.verified_at).slice(0, 10) : void 0
+      } : void 0,
+      hint: column || db === conn.database ? void 0 : "\u8FD9\u5F20\u8868\u5DF2\u767B\u8BB0\uFF0C\u4E4B\u540E\u4E0D\u5E26\u53C2\u6570\u8C03\u7528 mysql_schema \u5C31\u80FD\u5728\u8868\u6E05\u5355\u91CC\u770B\u5230\u5B83\u3002"
     };
-  });
+  }, "write");
 }
 async function query(request) {
   const sql = request.params && request.params.sql;
@@ -23407,6 +23719,7 @@ var METHODS = {
   "db/query": query,
   "db/execute": execute,
   "db/export": exportCsv,
+  "db/dictionary": dictionary,
   // 带 -enc 的方法与上面相同，只是宿主会额外注入字段密钥；仅在用到加密字段时使用。
   "db/query-enc": query,
   "db/execute-enc": execute,

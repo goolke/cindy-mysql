@@ -21,6 +21,14 @@
       <label class="field">数据库名
         <input id="database" placeholder="例如 app_db" autocomplete="off" spellcheck="false">
       </label>
+      <label class="field wide">额外可查看的库（可选，每行一个）
+        <textarea id="extraDbs" rows="2" placeholder="例如 app_temp" spellcheck="false"></textarea>
+        <span class="hint">默认只能查看上面填的数据库的表结构。填了数据字典时，这些库只列出在数据字典里登记过的表；没填时全部列出。</span>
+      </label>
+      <label class="field wide">数据字典（可选，库名.表名）
+        <input id="guideTable" placeholder="例如 app_temp.guide_note" autocomplete="off" spellcheck="false">
+        <span class="hint">一张存放表和字段说明的表。填了以后，AI 查表结构时会合并里面的中文名、用途、取值含义和已知的坑，也能用 mysql_dictionary 登记新表。需要有 db_name、table_name、column_name（空字符串表示表级说明）、cn_name、note、pitfall、verified_at 这些字段，建表语句见插件说明。</span>
+      </label>
       <label class="field wide">加密连接（TLS）
         <select id="ssl">
           <option value="off">不加密</option>
@@ -38,6 +46,53 @@
       <button id="saveConn" class="primary">保存连接信息</button>
       <span id="connStatus" class="status" role="status"></span>
     </div>
+  </section>
+
+  <section class="block">
+    <h3>Temp库数据字典登记方法</h3>
+    <p class="muted">数据字典是库里的一张说明表，记录每张表、每个字段「是什么、怎么用、有什么坑」。AI 查表结构时会自动带上这些说明；额外库里的表要登记后才会出现在 AI 看到的表清单里。</p>
+    <details class="guide">
+      <summary>第一次使用：建表并填写配置</summary>
+      <ol>
+        <li>在库里建一张数据字典表（建议放在额外可查看的库里），建表语句：
+<pre class="result">CREATE TABLE guide_note (
+  db_name     VARCHAR(64)  NOT NULL,
+  table_name  VARCHAR(64)  NOT NULL,
+  column_name VARCHAR(64)  NOT NULL DEFAULT '',
+  cn_name     VARCHAR(100) NULL,
+  note        TEXT NULL,
+  pitfall     TEXT NULL,
+  verified_at DATE NULL,
+  PRIMARY KEY (db_name, table_name, column_name)
+);</pre></li>
+        <li>在上面「连接信息」里填「数据字典」（写成 库名.表名），需要的话再填「额外可查看的库」，然后点「保存连接信息」。</li>
+      </ol>
+    </details>
+    <details class="guide">
+      <summary>登记一张表：直接跟 AI 说</summary>
+      <p>在 Cindy 里用一句话告诉 AI 要登记哪张表、用途和负责人，例如：</p>
+      <p class="example">把 app_temp 库里 mkt_ 开头的表登记到数据字典，负责人是运营小王，这组表是营销自动触达用的，每天更新。</p>
+      <p>AI 会先看表结构和数据，再给每张表写中文名和一句话用途，然后用 mysql_dictionary 写进数据字典。批量登记时会先把要写的内容列给你确认。表名或字段名写错会直接报错，不会写进去。</p>
+    </details>
+    <details class="guide">
+      <summary>哪些表要登记、怎么写</summary>
+      <ul>
+        <li><b>要登记</b>：会反复使用、定期更新的表；<b>不用登记</b>：一次性的中间表、备份表（如 tmp_、bak_ 开头的）。</li>
+        <li><b>中文名</b>：20 字以内。</li>
+        <li><b>用途</b>：只写一句话——这张表干什么用、一行代表什么、谁负责或怎么更新。它会出现在 AI 看到的表清单里，写长了占篇幅。</li>
+        <li><b>已知的坑</b>：只写跟这张表或这个字段有关的，比如「不是实时表，每天 1 点更新」「某字段为空表示……」。</li>
+        <li><b>字段说明</b>：状态码、枚举值这类字段，可以单独说明取值含义，例如「status：0 待执行 / 1 已执行」。</li>
+        <li>不要写密码、密钥、明文手机号、证件号等敏感信息。</li>
+      </ul>
+    </details>
+    <details class="guide">
+      <summary>修改、取消和检查</summary>
+      <ul>
+        <li><b>修改</b>：跟 AI 说「把 xx 表的用途改成……」，只会改你说的那一项，复核日期自动更新为当天。</li>
+        <li><b>取消</b>：表不用了，跟 AI 说「取消 xx 表在数据字典里的登记」，表和字段的说明会一起删掉，表本身不受影响。</li>
+        <li><b>检查</b>：问 AI「数据字典里有 xx 表吗」，或让它列出表清单，能看到这张表和你写的用途就说明登记成功了。</li>
+      </ul>
+    </details>
   </section>
 
   <section class="block">
