@@ -7,7 +7,7 @@ Cindy 插件 **MySQL**（插件 id `mysql-vault`）：让 AI 查询、修改和�
 - `mysql_dictionary`：登记或更新数据字典（表和字段的中文名、用途、已知的坑），取消登记
 - `mysql_query`：只读查询（单条语句，只读事务）
 - `mysql_execute`：新增、更新、删除记录或修改表结构（拦截账号、授权类语句）
-- `mysql_export`：把查询结果导出成 CSV，附带 pandas 读取代码，数据不经过对话
+- `mysql_export`：把查询结果导出成 CSV 或 Parquet，附带 pandas 读取代码，数据不经过对话
 
 数据库密码和字段解密密钥保存在 Cindy 的加密凭证里，只在需要时交给插件的 Node 工作进程，不会出现在对话、查询结果或日志里。本仓库不包含任何连接信息、密码或密钥。
 

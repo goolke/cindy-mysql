@@ -10,6 +10,7 @@ const nodeCrypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const mysql = require('mysql2');
+const { ByteWriter, ParquetWriter } = require('hyparquet-writer');
 
 const PASSWORD_SECRET = 'db_password';
 const FIELD_KEY_SECRET = 'field_key';
@@ -1029,8 +1030,136 @@ function csvField(value, excelSafe) {
   return /[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
+// ---------- Parquet ----------
+// 按列缓存，攒够一个行组就编码写盘（同步写，内存只占一个行组）。
+// 类型尽量和 CSV 的 pandas 读法一致：整数 → INT64，浮点 → DOUBLE，日期时间 → 不带时区的 TIMESTAMP(微秒)，
+// DECIMAL 和加密字段 → 文本，二进制列 → 原始字节。NULL 和空字符串在 Parquet 里是区分开的。
+
+const PARQUET_GROUP_ROWS = 100000;
+const PARQUET_GROUP_BYTES = 64 * 1024 * 1024; // 估算值，宽文本列时提前写一个行组，控制内存
+const BINARY_TYPES = new Set([T.STRING, T.VAR_STRING, T.VARCHAR, T.BLOB, T.TINY_BLOB, T.MEDIUM_BLOB, T.LONG_BLOB, T.BIT, T.GEOMETRY]);
+const BINARY_CHARSET = 63;
+const MYSQL_DATETIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?$/;
+
+function parquetKind(field, encrypted) {
+  if (encrypted) return 'string';
+  const t = field.columnType;
+  if (t === T.LONGLONG && (field.flags & UNSIGNED_FLAG)) return 'uint64';
+  if (INT_TYPES.has(t)) return 'int64';
+  if (FLOAT_TYPES.has(t)) return 'double';
+  if (DECIMAL_TYPES.has(t)) return 'string';
+  if (DATETIME_TYPES.has(t)) return 'timestamp';
+  if (BINARY_TYPES.has(t) && field.characterSet === BINARY_CHARSET) return 'binary';
+  return 'string';
+}
+
+function parquetSchemaElement(name, kind) {
+  const base = { name, repetition_type: 'OPTIONAL' };
+  switch (kind) {
+    case 'int64': return { ...base, type: 'INT64' };
+    case 'uint64': return { ...base, type: 'INT64', converted_type: 'UINT_64' };
+    case 'double': return { ...base, type: 'DOUBLE' };
+    case 'timestamp': return { ...base, type: 'INT64', logical_type: { type: 'TIMESTAMP', isAdjustedToUTC: false, unit: 'MICROS' } };
+    case 'binary': return { ...base, type: 'BYTE_ARRAY' };
+    default: return { ...base, type: 'BYTE_ARRAY', converted_type: 'UTF8' };
+  }
+}
+
+// MySQL 的日期/时间文本 → 微秒（按“墙上时间”存，不做时区换算）。识别不了（含零日期）返回 null。
+function mysqlDateToMicros(s) {
+  const m = MYSQL_DATETIME.exec(s);
+  if (!m) return null;
+  const y = +m[1]; const mo = +m[2]; const d = +m[3];
+  const h = +(m[4] || 0); const mi = +(m[5] || 0); const se = +(m[6] || 0);
+  if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || se > 59) return null;
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, mo - 1, d); // 不用 Date.UTC：它会把 0~99 年当成 1900 年代
+  dt.setUTCHours(h, mi, se, 0);
+  if (dt.getUTCDate() !== d || dt.getUTCMonth() !== mo - 1) return null; // 2 月 30 日之类
+  return BigInt(dt.getTime()) * 1000n + BigInt((m[7] || '').padEnd(6, '0'));
+}
+
+function textValue(v) {
+  if (typeof v === 'string') return v;
+  if (Buffer.isBuffer(v)) return '0x' + v.toString('hex');
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+// 把 ByteWriter 的缓冲区写到已打开的文件句柄。ParquetWriter 在每个数据页、每列、每个行组之后都会调用 flush。
+class FdWriter extends ByteWriter {
+  constructor(fd) {
+    super(1 << 20);
+    this.fd = fd;
+  }
+  flush() {
+    const bytes = new Uint8Array(this.buffer, 0, this.index);
+    let off = 0;
+    while (off < bytes.length) off += fs.writeSync(this.fd, bytes, off, bytes.length - off);
+    this.index = 0;
+  }
+  finish() { this.flush(); }
+}
+
+function createParquetSink(fd, names, kinds) {
+  const writer = new ParquetWriter({
+    writer: new FdWriter(fd),
+    schema: [{ name: 'root', num_children: names.length }, ...names.map((n, i) => parquetSchemaElement(n, kinds[i]))],
+    createdBy: 'cindy mysql-vault',
+  });
+  let cols = names.map(() => []);
+  let buffered = 0;
+  let bytes = 0;
+  let badDates = 0;
+  const convert = kinds.map((kind) => {
+    switch (kind) {
+      case 'int64':
+      case 'uint64': return (v) => (typeof v === 'bigint' ? v : BigInt(typeof v === 'number' ? Math.trunc(v) : String(v)));
+      case 'double': return (v) => Number(v);
+      case 'timestamp': return (v) => {
+        const r = v instanceof Date ? BigInt(v.getTime()) * 1000n : mysqlDateToMicros(String(v));
+        if (r === null) badDates++;
+        return r;
+      };
+      case 'binary': return (v) => (Buffer.isBuffer(v) ? v : Buffer.from(textValue(v), 'utf8'));
+      default: return textValue;
+    }
+  });
+  const flushGroup = () => {
+    if (!buffered) return;
+    writer.write({ columnData: names.map((name, i) => ({ name, data: cols[i] })), rowGroupSize: buffered });
+    cols = names.map(() => []);
+    buffered = 0;
+    bytes = 0;
+  };
+  return {
+    push(row) {
+      for (let i = 0; i < row.length; i++) {
+        const v = row[i];
+        if (v === null || v === undefined) { cols[i].push(null); bytes += 1; continue; }
+        const c = convert[i](v);
+        cols[i].push(c);
+        bytes += typeof c === 'string' ? c.length * 2 : c && c.length !== undefined ? c.length : 8;
+      }
+      buffered++;
+      if (buffered >= PARQUET_GROUP_ROWS || bytes >= PARQUET_GROUP_BYTES) flushGroup();
+    },
+    finish() {
+      flushGroup();
+      writer.finish();
+    },
+    get badDates() { return badDates; },
+  };
+}
+
+function parquetPandasType(kind, field, encrypted) {
+  if (kind === 'binary') return 'bytes';
+  if (kind === 'double') return 'Float64';
+  return pandasType(field, encrypted);
+}
+
 function safeFileName(name) {
-  let base = String(name || '').trim().replace(/\.csv$/i, '');
+  let base = String(name || '').trim().replace(/\.(csv|parquet)$/i, '');
   base = base.replace(/[^\p{L}\p{N}_.-]+/gu, '_').replace(/^[._-]+/, '').slice(0, 80);
   if (!base) {
     const d = new Date();
@@ -1041,9 +1170,9 @@ function safeFileName(name) {
 }
 
 // 原子占位：用 O_EXCL 创建 .part（已存在或是符号链接都会失败），权限只给自己。
-function claimTemp(dir, base) {
+function claimTemp(dir, base, ext) {
   for (let i = 0; i < 1000; i++) {
-    const name = i === 0 ? `${base}.csv` : `${base}-${i}.csv`;
+    const name = i === 0 ? `${base}.${ext}` : `${base}-${i}.${ext}`;
     const full = path.join(dir, name);
     if (fs.existsSync(full)) continue;
     try {
@@ -1080,7 +1209,7 @@ function finalizeTemp(dir, base, claimed) {
         return { name, full };
       } catch (err) {
         if (err.code !== 'EEXIST') throw err;
-        name = `${base}-${Date.now()}-${i}.csv`;
+        name = `${base}-${Date.now()}-${i}${path.extname(claimed.name)}`;
         full = path.join(dir, name);
       }
     }
@@ -1095,7 +1224,7 @@ function cleanStaleParts(dir) {
   try {
     const cutoff = Date.now() - 60 * 60 * 1000;
     for (const f of fs.readdirSync(dir)) {
-      if (!f.endsWith('.csv.part')) continue;
+      if (!f.endsWith('.csv.part') && !f.endsWith('.parquet.part')) continue;
       const full = path.join(dir, f);
       const st = fs.lstatSync(full);
       if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(full);
@@ -1145,7 +1274,10 @@ async function exportCsv(request) {
   const values = readValues(p);
   const encIdx = readEncryptParams(p, values);
   const mode = ['plain', 'masked', 'cipher'].includes(p.encryptedMode) ? p.encryptedMode : 'plain';
-  const excelSafe = p.bom === true;
+  const format = p.format === undefined || p.format === null || p.format === '' ? 'csv' : p.format;
+  if (format !== 'csv' && format !== 'parquet') throw new UserError('format 只能是 csv 或 parquet。');
+  const parquet = format === 'parquet';
+  const excelSafe = !parquet && p.bom === true;
   const workdir = typeof p.workdir === 'string' ? p.workdir : '';
   if (!workdir || !path.isAbsolute(workdir) || !fs.existsSync(workdir)) {
     throw new UserError('拿不到当前任务的本地工作目录，无法导出文件。', 'NO_WORKDIR');
@@ -1172,7 +1304,7 @@ async function exportCsv(request) {
 
     const dir = ensureExportDir(workdir);
     const base = safeFileName(p.fileName);
-    const claimed = claimTemp(dir, base);
+    const claimed = claimTemp(dir, base, format);
 
     let fields = [];
     let encSet = new Set();
@@ -1180,7 +1312,11 @@ async function exportCsv(request) {
     let rows = 0;
     let failures = 0;
     let capped = false;
-    const out = fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: 'utf8' });
+    let kinds = [];
+    let sink = null; // Parquet
+    let fdOpen = true;
+    const closeFd = () => { if (fdOpen) { fdOpen = false; fs.closeSync(claimed.fd); } };
+    const out = parquet ? null : fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: 'utf8' });
     // 无论有没有新行，都定时报进度，让宿主知道导出还活着（慢查询出第一行前也一样）。
     const ticker = setInterval(() => sendProgress(exportId, rows), PROGRESS_EVERY_MS);
 
@@ -1192,8 +1328,17 @@ async function exportCsv(request) {
       await new Promise((resolve, reject) => {
         let finished = false;
         const fail = (err) => { if (!finished) { finished = true; closeQuietly(c); reject(err); } };
-        const end = () => out.end((err) => (err ? reject(err) : resolve()));
-        out.on('error', fail);
+        const end = parquet
+          ? () => {
+            try {
+              if (!sink) throw new UserError('这条语句没有返回结果集，无法导出。');
+              sink.finish();
+              closeFd();
+              resolve();
+            } catch (err) { reject(err); }
+          }
+          : () => out.end((err) => (err ? reject(err) : resolve()));
+        if (out) out.on('error', fail);
         state.abortQuery = () => fail(new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED'));
         const q = c.query({ sql, values: bound, timeout: EXPORT_TIMEOUT_MS, rowsAsArray: true });
         q.on('fields', (f) => {
@@ -1205,7 +1350,13 @@ async function exportCsv(request) {
             return;
           }
           dateSet = new Set(fields.map((x, i) => (DATETIME_TYPES.has(x.columnType) ? i : -1)).filter((i) => i >= 0));
-          out.write(dedupeNames(fields.map((x) => x.name)).map((n) => csvField(n, excelSafe)).join(',') + '\n');
+          const names = dedupeNames(fields.map((x) => x.name));
+          if (parquet) {
+            kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
+            try { sink = createParquetSink(claimed.fd, names, kinds); } catch (err) { fail(err); }
+            return;
+          }
+          out.write(names.map((n) => csvField(n, excelSafe)).join(',') + '\n');
         });
         q.on('result', (row) => {
           if (finished || !Array.isArray(row) || row.length !== fields.length) return;
@@ -1226,6 +1377,10 @@ async function exportCsv(request) {
             if (typeof row[i] === 'string' && row[i].startsWith('0000-00-00')) row[i] = null; // 零日期写成空值
           }
           rows++;
+          if (parquet) {
+            try { sink.push(row); } catch (err) { fail(err); }
+            return;
+          }
           if (!out.write(row.map((v) => csvField(v, excelSafe)).join(',') + '\n')) {
             c.pause();
             out.once('drain', () => c.resume());
@@ -1236,7 +1391,8 @@ async function exportCsv(request) {
       });
       checkCancelled(); // 查询刚结束、尚未落盘时到达的取消
     } catch (err) {
-      out.destroy();
+      if (out) out.destroy();
+      else { try { closeFd(); } catch { /* ignore */ } }
       try { fs.unlinkSync(claimed.tmp); } catch { /* ignore */ }
       throw state.cancelled ? new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED') : err;
     } finally {
@@ -1247,24 +1403,40 @@ async function exportCsv(request) {
     if (exportId) rememberFinished(exportId, target.full);
 
     const headerNames = dedupeNames(fields.map((f) => f.name));
-    const columns = fields.map((f, i) => ({ name: headerNames[i], type: pandasType(f, encSet.has(i)), encrypted: encSet.has(i) || undefined }));
-    const dtype = {};
-    const dates = [];
-    for (const col of columns) {
-      if (col.type === 'datetime') dates.push(col.name);
-      else dtype[col.name] = col.type;
-    }
+    const columns = fields.map((f, i) => ({
+      name: headerNames[i],
+      type: parquet ? parquetPandasType(kinds[i], f, encSet.has(i)) : pandasType(f, encSet.has(i)),
+      encrypted: encSet.has(i) || undefined,
+    }));
     const rel = path.posix.join('exports', target.name);
-    const snippet = `pd.read_csv(${JSON.stringify(rel)}, dtype=${JSON.stringify(dtype)}, parse_dates=${JSON.stringify(dates)}, keep_default_na=False, na_values=[""])`;
+    let snippet;
+    if (parquet) {
+      snippet = `pd.read_parquet(${JSON.stringify(rel)}, dtype_backend="numpy_nullable")`;
+    } else {
+      const dtype = {};
+      const dates = [];
+      for (const col of columns) {
+        if (col.type === 'datetime') dates.push(col.name);
+        else dtype[col.name] = col.type;
+      }
+      snippet = `pd.read_csv(${JSON.stringify(rel)}, dtype=${JSON.stringify(dtype)}, parse_dates=${JSON.stringify(dates)}, keep_default_na=False, na_values=[""])`;
+    }
     const notes = [];
     if (capped) notes.push(`超过 ${EXPORT_MAX_ROWS} 行，只导出了前 ${EXPORT_MAX_ROWS} 行，请按时间或 ID 分段导出。`);
     if (failures) notes.push(`有 ${failures} 个加密值没能解密，已写成 [解密失败]。`);
     if (headerNames.some((n, i) => n !== fields[i].name)) notes.push('结果里有重名列，已在文件中改名为 列名_2、列名_3。');
-    notes.push('NULL 和空字符串在文件里都是空值，读入后都是 NaN；零日期 0000-00-00 写成了空值。');
+    if (parquet) {
+      notes.push('Parquet 文件已带好字段类型：NULL 读入后是缺失值，空字符串保持为空字符串；日期时间不带时区；零日期写成了空值。读取需要本机装有 pyarrow（pip install pyarrow），dtype_backend 需要 pandas 2.0 以上，旧版 pandas 去掉这个参数即可。');
+      if (sink && sink.badDates) notes.push(`有 ${sink.badDates} 个日期值无法识别（如月份或日期为 0），写成了空值。`);
+      if (columns.some((col, i) => DECIMAL_TYPES.has(fields[i].columnType) && !col.encrypted)) notes.push('DECIMAL 列按文本保存以保证精确，计算前用 pd.to_numeric 或 decimal.Decimal 转换。');
+    } else {
+      notes.push('NULL 和空字符串在文件里都是空值，读入后都是 NaN；零日期 0000-00-00 写成了空值。');
+    }
     if (excelSafe) notes.push('Excel 模式下以 = + - @ 开头的值前面加了单引号，防止被当成公式。');
     if (encSet.size && mode === 'plain') notes.push('文件里加密字段是明文，用完请删除，不要外传。');
     return {
       kind: 'export',
+      format,
       file: rel,
       absolutePath: target.full,
       rows,

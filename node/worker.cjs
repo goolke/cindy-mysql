@@ -1,8 +1,37 @@
 "use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
 var __commonJS = (cb, mod) => function __require() {
   return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
 };
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
 // node_modules/sql-escaper/lib/index.js
 var require_lib = __commonJS({
@@ -8513,8 +8542,8 @@ var require_bom_handling = __commonJS({
     "use strict";
     var BOMChar = "\uFEFF";
     exports2.PrependBOM = PrependBOMWrapper;
-    function PrependBOMWrapper(encoder, options) {
-      this.encoder = encoder;
+    function PrependBOMWrapper(encoder2, options) {
+      this.encoder = encoder2;
       this.addBOM = true;
     }
     PrependBOMWrapper.prototype.write = function(str) {
@@ -8528,8 +8557,8 @@ var require_bom_handling = __commonJS({
       return this.encoder.end();
     };
     exports2.StripBOM = StripBOMWrapper;
-    function StripBOMWrapper(decoder, options) {
-      this.decoder = decoder;
+    function StripBOMWrapper(decoder2, options) {
+      this.decoder = decoder2;
       this.pass = false;
       this.options = options || {};
     }
@@ -12105,11 +12134,11 @@ var require_lib4 = __commonJS({
     module2.exports.encodings = null;
     module2.exports.defaultCharUnicode = "\uFFFD";
     module2.exports.defaultCharSingleByte = "?";
-    module2.exports.encode = function encode(str, encoding, options) {
+    module2.exports.encode = function encode2(str, encoding, options) {
       str = "" + (str || "");
-      var encoder = module2.exports.getEncoder(encoding, options);
-      var res = encoder.write(str);
-      var trail = encoder.end();
+      var encoder2 = module2.exports.getEncoder(encoding, options);
+      var res = encoder2.write(str);
+      var trail = encoder2.end();
       return trail && trail.length > 0 ? Buffer2.concat([res, trail]) : res;
     };
     module2.exports.decode = function decode(buf, encoding, options) {
@@ -12120,9 +12149,9 @@ var require_lib4 = __commonJS({
         }
         buf = Buffer2.from("" + (buf || ""), "binary");
       }
-      var decoder = module2.exports.getDecoder(encoding, options);
-      var res = decoder.write(buf);
-      var trail = decoder.end();
+      var decoder2 = module2.exports.getDecoder(encoding, options);
+      var res = decoder2.write(buf);
+      var trail = decoder2.end();
       return trail ? res + trail : res;
     };
     module2.exports.encodingExists = function encodingExists(enc) {
@@ -12180,19 +12209,19 @@ var require_lib4 = __commonJS({
     };
     module2.exports.getEncoder = function getEncoder(encoding, options) {
       var codec = module2.exports.getCodec(encoding);
-      var encoder = new codec.encoder(options, codec);
+      var encoder2 = new codec.encoder(options, codec);
       if (codec.bomAware && options && options.addBOM) {
-        encoder = new bomHandling.PrependBOM(encoder, options);
+        encoder2 = new bomHandling.PrependBOM(encoder2, options);
       }
-      return encoder;
+      return encoder2;
     };
     module2.exports.getDecoder = function getDecoder(encoding, options) {
       var codec = module2.exports.getCodec(encoding);
-      var decoder = new codec.decoder(options, codec);
+      var decoder2 = new codec.decoder(options, codec);
       if (codec.bomAware && !(options && options.stripBOM === false)) {
-        decoder = new bomHandling.StripBOM(decoder, options);
+        decoder2 = new bomHandling.StripBOM(decoder2, options);
       }
-      return decoder;
+      return decoder2;
     };
     module2.exports.enableStreamingAPI = function enableStreamingAPI(streamModule2) {
       if (module2.exports.supportsStreams) {
@@ -12365,33 +12394,33 @@ var require_string = __commonJS({
       if (Buffer.isEncoding(encoding)) {
         return buffer.toString(encoding, start, end);
       }
-      let decoder;
+      let decoder2;
       if (!options) {
-        decoder = decoderCache.get(encoding);
-        if (!decoder) {
-          decoder = Iconv.getDecoder(encoding);
-          decoderCache.set(encoding, decoder);
+        decoder2 = decoderCache.get(encoding);
+        if (!decoder2) {
+          decoder2 = Iconv.getDecoder(encoding);
+          decoderCache.set(encoding, decoder2);
         }
       } else {
         const decoderArgs = { encoding, options };
         const decoderKey = JSON.stringify(decoderArgs);
-        decoder = decoderCache.get(decoderKey);
-        if (!decoder) {
-          decoder = Iconv.getDecoder(decoderArgs.encoding, decoderArgs.options);
-          decoderCache.set(decoderKey, decoder);
+        decoder2 = decoderCache.get(decoderKey);
+        if (!decoder2) {
+          decoder2 = Iconv.getDecoder(decoderArgs.encoding, decoderArgs.options);
+          decoderCache.set(decoderKey, decoder2);
         }
       }
-      const res = decoder.write(buffer.slice(start, end));
-      const trail = decoder.end();
+      const res = decoder2.write(buffer.slice(start, end));
+      const trail = decoder2.end();
       return trail ? res + trail : res;
     };
     exports2.encode = function(string, encoding, options) {
       if (Buffer.isEncoding(encoding)) {
         return Buffer.from(string, encoding);
       }
-      const encoder = Iconv.getEncoder(encoding, options || {});
-      const res = encoder.write(string);
-      const trail = encoder.end();
+      const encoder2 = Iconv.getEncoder(encoding, options || {});
+      const res = encoder2.write(string);
+      const trail = encoder2.end();
       return trail && trail.length > 0 ? Buffer.concat([res, trail]) : res;
     };
   }
@@ -22355,12 +22384,4111 @@ var require_mysql2 = __commonJS({
   }
 });
 
+// node_modules/hyparquet-writer/src/bytewriter.js
+var ByteWriter;
+var init_bytewriter = __esm({
+  "node_modules/hyparquet-writer/src/bytewriter.js"() {
+    ByteWriter = class {
+      /**
+       * @param {number} [initalSize]
+       */
+      constructor(initalSize = 1024) {
+        this.buffer = new ArrayBuffer(initalSize);
+        this.view = new DataView(this.buffer);
+        this.offset = 0;
+        this.index = 0;
+      }
+      /**
+       * @param {number} size
+       */
+      ensure(size) {
+        if (this.index + size > this.buffer.byteLength) {
+          const newSize = Math.max(this.buffer.byteLength * 2, this.index + size);
+          const newBuffer = new ArrayBuffer(newSize);
+          new Uint8Array(newBuffer).set(new Uint8Array(this.buffer));
+          this.buffer = newBuffer;
+          this.view = new DataView(this.buffer);
+        }
+      }
+      finish() {
+      }
+      getBuffer() {
+        return this.buffer.slice(0, this.index);
+      }
+      getBytes() {
+        return new Uint8Array(this.buffer, 0, this.index);
+      }
+      /**
+       * @param {number} value
+       */
+      appendUint8(value) {
+        this.ensure(1);
+        this.view.setUint8(this.index, value);
+        this.offset++;
+        this.index++;
+      }
+      /**
+       * @param {number} value
+       */
+      appendUint32(value) {
+        this.ensure(4);
+        this.view.setUint32(this.index, value, true);
+        this.offset += 4;
+        this.index += 4;
+      }
+      /**
+       * @param {number} value
+       */
+      appendInt32(value) {
+        this.ensure(4);
+        this.view.setInt32(this.index, value, true);
+        this.offset += 4;
+        this.index += 4;
+      }
+      /**
+       * @param {bigint} value
+       */
+      appendInt64(value) {
+        this.ensure(8);
+        this.view.setBigInt64(this.index, BigInt(value), true);
+        this.offset += 8;
+        this.index += 8;
+      }
+      /**
+       * @param {number} value
+       */
+      appendFloat32(value) {
+        this.ensure(4);
+        this.view.setFloat32(this.index, value, true);
+        this.offset += 4;
+        this.index += 4;
+      }
+      /**
+       * @param {number} value
+       */
+      appendFloat64(value) {
+        this.ensure(8);
+        this.view.setFloat64(this.index, value, true);
+        this.offset += 8;
+        this.index += 8;
+      }
+      /**
+       * @param {ArrayBuffer} value
+       */
+      appendBuffer(value) {
+        this.appendBytes(new Uint8Array(value));
+      }
+      /**
+       * @param {Uint8Array} value
+       */
+      appendBytes(value) {
+        this.ensure(value.length);
+        new Uint8Array(this.buffer, this.index, value.length).set(value);
+        this.offset += value.length;
+        this.index += value.length;
+      }
+      /**
+       * Convert a 32-bit signed integer to varint (1-5 bytes).
+       * Writes out groups of 7 bits at a time, setting high bit if more to come.
+       *
+       * @param {number} value
+       */
+      appendVarInt(value) {
+        while (true) {
+          if ((value & ~127) === 0) {
+            this.appendUint8(value);
+            return;
+          } else {
+            this.appendUint8(value & 127 | 128);
+            value >>>= 7;
+          }
+        }
+      }
+      /**
+       * Convert a bigint to varint (1-10 bytes for 64-bit range).
+       *
+       * @param {bigint} value
+       */
+      appendVarBigInt(value) {
+        while (true) {
+          if ((value & ~0x7fn) === 0n) {
+            this.appendUint8(Number(value));
+            return;
+          } else {
+            this.appendUint8(Number(value & 0x7fn | 0x80n));
+            value >>= 7n;
+          }
+        }
+      }
+      /**
+       * Convert number to zigzag encoding and write as varint.
+       *
+       * @param {number | bigint} value
+       */
+      appendZigZag(value) {
+        if (typeof value === "number") {
+          this.appendVarInt(value << 1 ^ value >> 31);
+        } else {
+          this.appendVarBigInt(value << 1n ^ value >> 63n);
+        }
+      }
+    };
+  }
+});
+
+// node_modules/hyparquet/src/xxhash.js
+function rotl64(x, r) {
+  return (x << r | x >> 64n - r) & MASK;
+}
+function round(acc, val) {
+  acc = acc + val * PRIME2 & MASK;
+  acc = rotl64(acc, 31n);
+  return acc * PRIME1 & MASK;
+}
+function mergeRound(acc, val) {
+  acc ^= round(0n, val);
+  return acc * PRIME1 + PRIME4 & MASK;
+}
+function xxhash64(input, seed = 0n) {
+  const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+  const len = input.byteLength;
+  let offset = 0;
+  let h64;
+  if (len >= 32) {
+    let v1 = seed + PRIME1 + PRIME2 & MASK;
+    let v2 = seed + PRIME2 & MASK;
+    let v3 = seed;
+    let v4 = seed - PRIME1 & MASK;
+    while (offset + 32 <= len) {
+      v1 = round(v1, view.getBigUint64(offset, true));
+      offset += 8;
+      v2 = round(v2, view.getBigUint64(offset, true));
+      offset += 8;
+      v3 = round(v3, view.getBigUint64(offset, true));
+      offset += 8;
+      v4 = round(v4, view.getBigUint64(offset, true));
+      offset += 8;
+    }
+    h64 = rotl64(v1, 1n) + rotl64(v2, 7n) + rotl64(v3, 12n) + rotl64(v4, 18n) & MASK;
+    h64 = mergeRound(h64, v1);
+    h64 = mergeRound(h64, v2);
+    h64 = mergeRound(h64, v3);
+    h64 = mergeRound(h64, v4);
+  } else {
+    h64 = seed + PRIME5 & MASK;
+  }
+  h64 = h64 + BigInt(len) & MASK;
+  while (offset + 8 <= len) {
+    h64 ^= round(0n, view.getBigUint64(offset, true));
+    h64 = rotl64(h64, 27n) * PRIME1 + PRIME4 & MASK;
+    offset += 8;
+  }
+  if (offset + 4 <= len) {
+    h64 ^= BigInt(view.getUint32(offset, true)) * PRIME1 & MASK;
+    h64 = rotl64(h64, 23n) * PRIME2 + PRIME3 & MASK;
+    offset += 4;
+  }
+  while (offset < len) {
+    h64 ^= BigInt(view.getUint8(offset)) * PRIME5 & MASK;
+    h64 = rotl64(h64, 11n) * PRIME1 & MASK;
+    offset += 1;
+  }
+  h64 ^= h64 >> 33n;
+  h64 = h64 * PRIME2 & MASK;
+  h64 ^= h64 >> 29n;
+  h64 = h64 * PRIME3 & MASK;
+  h64 ^= h64 >> 32n;
+  return h64;
+}
+var MASK, PRIME1, PRIME2, PRIME3, PRIME4, PRIME5;
+var init_xxhash = __esm({
+  "node_modules/hyparquet/src/xxhash.js"() {
+    MASK = 0xffffffffffffffffn;
+    PRIME1 = 0x9e3779b185ebca87n;
+    PRIME2 = 0xc2b2ae3d27d4eb4fn;
+    PRIME3 = 0x165667b19e3779f9n;
+    PRIME4 = 0x85ebca77c2b2ae63n;
+    PRIME5 = 0x27d4eb2f165667c5n;
+  }
+});
+
+// node_modules/hyparquet/src/bloom.js
+function hashParquetValue(value, element) {
+  if (value === null || value === void 0) return void 0;
+  const { type, converted_type, logical_type } = element;
+  if (type === "BOOLEAN") {
+    if (typeof value !== "boolean") return void 0;
+    return xxhash64(new Uint8Array([value ? 1 : 0]));
+  }
+  if (type === "FLOAT") {
+    if (typeof value !== "number") return void 0;
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setFloat32(0, value, true);
+    return xxhash64(new Uint8Array(buf));
+  }
+  if (type === "DOUBLE") {
+    if (typeof value !== "number") return void 0;
+    const buf = new ArrayBuffer(8);
+    new DataView(buf).setFloat64(0, value, true);
+    return xxhash64(new Uint8Array(buf));
+  }
+  if (type === "INT32") {
+    if (converted_type === "DATE" || converted_type === "DECIMAL" || converted_type === "TIME_MILLIS") return void 0;
+    if (logical_type?.type === "DATE" || logical_type?.type === "TIME" || logical_type?.type === "DECIMAL") return void 0;
+    if (typeof value !== "number" || !Number.isInteger(value)) return void 0;
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setInt32(0, value | 0, true);
+    return xxhash64(new Uint8Array(buf));
+  }
+  if (type === "INT64") {
+    if (converted_type === "TIMESTAMP_MILLIS" || converted_type === "TIMESTAMP_MICROS") return void 0;
+    if (converted_type === "TIME_MICROS" || converted_type === "DECIMAL") return void 0;
+    if (logical_type?.type === "TIMESTAMP" || logical_type?.type === "TIME" || logical_type?.type === "DECIMAL") return void 0;
+    let bigValue;
+    if (typeof value === "bigint") bigValue = value;
+    else if (typeof value === "number" && Number.isSafeInteger(value)) bigValue = BigInt(value);
+    else return void 0;
+    const buf = new ArrayBuffer(8);
+    new DataView(buf).setBigUint64(0, BigInt.asUintN(64, bigValue), true);
+    return xxhash64(new Uint8Array(buf));
+  }
+  if (type === "BYTE_ARRAY") {
+    if (converted_type === "JSON" || converted_type === "BSON" || converted_type === "DECIMAL") return void 0;
+    if (logical_type?.type === "JSON" || logical_type?.type === "BSON" || logical_type?.type === "VARIANT") return void 0;
+    if (logical_type?.type === "GEOMETRY" || logical_type?.type === "GEOGRAPHY") return void 0;
+    if (typeof value === "string") return xxhash64(textEncoder.encode(value));
+    if (value instanceof Uint8Array) return xxhash64(value);
+    return void 0;
+  }
+  if (type === "FIXED_LEN_BYTE_ARRAY") {
+    if (converted_type === "DECIMAL" || converted_type === "INTERVAL") return void 0;
+    if (logical_type?.type === "DECIMAL" || logical_type?.type === "UUID" || logical_type?.type === "FLOAT16") return void 0;
+    if (logical_type?.type === "GEOMETRY" || logical_type?.type === "GEOGRAPHY") return void 0;
+    if (value instanceof Uint8Array) return xxhash64(value);
+    return void 0;
+  }
+  return void 0;
+}
+var textEncoder, SALT;
+var init_bloom = __esm({
+  "node_modules/hyparquet/src/bloom.js"() {
+    init_xxhash();
+    textEncoder = new TextEncoder();
+    SALT = new Uint32Array([
+      1203114875,
+      1150766481,
+      2284105051,
+      2729912477,
+      1884591559,
+      770785867,
+      2667333959,
+      1550580529
+    ]);
+  }
+});
+
+// node_modules/hyparquet-writer/src/thrift.js
+function serializeTCompactProtocol(writer, data) {
+  writeElement(writer, STRUCT, data);
+}
+function writeElement(writer, type, value) {
+  if (type === TRUE) return;
+  if (type === FALSE) return;
+  if (type === BYTE && typeof value === "number") {
+    writer.appendUint8(value);
+  } else if (type === I32 && typeof value === "number") {
+    writer.appendZigZag(value);
+  } else if (type === I64 && typeof value === "bigint") {
+    writer.appendZigZag(value);
+  } else if (type === DOUBLE && typeof value === "number") {
+    writer.appendFloat64(value);
+  } else if (type === BINARY && typeof value === "string") {
+    const bytes = new TextEncoder().encode(value);
+    writer.appendVarInt(bytes.length);
+    writer.appendBytes(bytes);
+  } else if (type === BINARY && value instanceof Uint8Array) {
+    writer.appendVarInt(value.byteLength);
+    writer.appendBytes(value);
+  } else if (type === LIST && Array.isArray(value)) {
+    const elemType = getCompactTypeForList(value);
+    if (value.length > 14) {
+      writer.appendUint8(15 << 4 | elemType);
+      writer.appendVarInt(value.length);
+    } else {
+      writer.appendUint8(value.length << 4 | elemType);
+    }
+    if (elemType === FALSE) {
+      for (const v of value) {
+        writer.appendUint8(v ? 1 : 0);
+      }
+    } else {
+      for (const v of value) {
+        writeElement(writer, elemType, v);
+      }
+    }
+  } else if (type === STRUCT && value instanceof ThriftStruct) {
+    let lastFid = 0;
+    for (const [fid, fieldType, fieldValue] of value.fields) {
+      if (fieldValue === void 0) continue;
+      lastFid = writeStructField(writer, lastFid, fid, fieldType, fieldValue);
+    }
+    writer.appendUint8(STOP);
+  } else if (type === STRUCT && typeof value === "object") {
+    let lastFid = 0;
+    for (const [k, v] of Object.entries(value)) {
+      if (v === void 0) continue;
+      const fid = parseInt(k.replace(/^field_/, ""), 10);
+      if (Number.isNaN(fid)) {
+        throw new Error(`thrift invalid field name: ${k}. Expected "field_###"`);
+      }
+      const t = getCompactTypeForValue(v);
+      lastFid = writeStructField(writer, lastFid, fid, t, v);
+    }
+    writer.appendUint8(STOP);
+  } else {
+    throw new Error(`thrift invalid type ${type} for value ${value}`);
+  }
+}
+function writeStructField(writer, lastFid, fid, type, value) {
+  const delta = fid - lastFid;
+  if (delta <= 0) {
+    throw new Error(`thrift non-monotonic field id: fid=${fid}, lastFid=${lastFid}`);
+  }
+  if (delta > 15) {
+    writer.appendUint8(type);
+    writer.appendZigZag(fid);
+  } else {
+    writer.appendUint8(delta << 4 | type);
+  }
+  writeElement(writer, type, value);
+  return fid;
+}
+function getCompactTypeForValue(value) {
+  if (value === true) return TRUE;
+  if (value === false) return FALSE;
+  if (Number.isInteger(value)) return I32;
+  if (typeof value === "number") return DOUBLE;
+  if (typeof value === "bigint") return I64;
+  if (typeof value === "string") return BINARY;
+  if (value instanceof Uint8Array) return BINARY;
+  if (Array.isArray(value)) return LIST;
+  if (value && typeof value === "object") return STRUCT;
+  throw new Error(`Cannot determine thrift compact type for: ${value}`);
+}
+function getCompactTypeForList(value) {
+  let elemType = 0;
+  for (const v of value) {
+    let t = getCompactTypeForValue(v);
+    if (t === TRUE) t = FALSE;
+    if (!elemType) elemType = t;
+    if (elemType === DOUBLE && t === I32) t = DOUBLE;
+    if (elemType === I32 && t === DOUBLE) elemType = DOUBLE;
+    if (t !== elemType) {
+      throw new Error(`thrift invalid type for list element: ${v} (expected type ${elemType})`);
+    }
+  }
+  return elemType ?? BYTE;
+}
+var STOP, TRUE, FALSE, BYTE, I32, I64, DOUBLE, BINARY, LIST, STRUCT, ThriftStruct;
+var init_thrift = __esm({
+  "node_modules/hyparquet-writer/src/thrift.js"() {
+    STOP = 0;
+    TRUE = 1;
+    FALSE = 2;
+    BYTE = 3;
+    I32 = 5;
+    I64 = 6;
+    DOUBLE = 7;
+    BINARY = 8;
+    LIST = 9;
+    STRUCT = 12;
+    ThriftStruct = class {
+      /**
+       * @param {ThriftField[]} fields
+       */
+      constructor(fields) {
+        this.fields = fields;
+      }
+    };
+  }
+});
+
+// node_modules/hyparquet-writer/src/bloom.js
+function blockIndex(hash, numBlocks) {
+  return Number((hash >> 32n) * BigInt(numBlocks) >> 32n);
+}
+function blockMask(hash) {
+  const m = new Uint32Array(8);
+  const low = Number(hash & 0xffffffffn) | 0;
+  for (let i = 0; i < 8; i++) {
+    m[i] = 1 << (Math.imul(low, SALT2[i]) >>> 27);
+  }
+  return m;
+}
+function sbbfInsert(blocks, hash) {
+  const offset = blockIndex(hash, blocks.length >> 3) << 3;
+  const m = blockMask(hash);
+  for (let i = 0; i < 8; i++) {
+    blocks[offset + i] |= m[i];
+  }
+}
+function nextPowerOfTwo(n) {
+  let p = 1;
+  while (p < n) p <<= 1;
+  return p;
+}
+function optimalNumBytes(ndv, fpp) {
+  if (!(fpp > 0 && fpp < 1)) throw new Error(`bloom filter fpp must be in (0, 1), got ${fpp}`);
+  if (!(ndv >= 0)) throw new Error(`bloom filter ndv must be >= 0, got ${ndv}`);
+  const m = -8 * ndv / Math.log(1 - fpp ** (1 / 8));
+  const numBytes = Math.ceil(m / 8);
+  if (!(numBytes <= MAX_BYTES)) return MAX_BYTES;
+  return nextPowerOfTwo(Math.max(numBytes, MIN_BYTES));
+}
+function writeBloomFilter(writer, blocks) {
+  if (blocks.length % 8 !== 0) {
+    throw new Error(`bloom filter block count must be a multiple of 8 uint32 words, got ${blocks.length}`);
+  }
+  serializeTCompactProtocol(writer, {
+    field_1: blocks.byteLength,
+    // numBytes
+    field_2: { field_1: {} },
+    // algorithm: SplitBlockAlgorithm
+    field_3: { field_1: {} },
+    // hash: XxHash
+    field_4: { field_1: {} }
+    // compression: Uncompressed
+  });
+  for (let i = 0; i < blocks.length; i++) {
+    writer.appendUint32(blocks[i]);
+  }
+}
+function writeBlooms(writer, pageIndexes) {
+  for (const { chunk, bloomFilter } of pageIndexes) {
+    if (!bloomFilter || !chunk.meta_data) continue;
+    const offset = writer.offset;
+    writeBloomFilter(writer, bloomFilter);
+    chunk.meta_data.bloom_filter_offset = BigInt(offset);
+    chunk.meta_data.bloom_filter_length = writer.offset - offset;
+  }
+}
+var SALT2, MIN_BYTES, MAX_BYTES, BloomBuilder;
+var init_bloom2 = __esm({
+  "node_modules/hyparquet-writer/src/bloom.js"() {
+    init_bloom();
+    init_thrift();
+    SALT2 = new Uint32Array([
+      1203114875,
+      1150766481,
+      2284105051,
+      2729912477,
+      1884591559,
+      770785867,
+      2667333959,
+      1550580529
+    ]);
+    MIN_BYTES = 32;
+    MAX_BYTES = 128 * 1024 * 1024;
+    BloomBuilder = class {
+      /**
+       * @param {SchemaElement} element
+       * @param {{ fpp?: number, maxBytes?: number }} [options]
+       */
+      constructor(element, { fpp = 0.01, maxBytes = 1024 * 1024 } = {}) {
+        this.element = element;
+        this.fpp = fpp;
+        this.maxBytes = maxBytes;
+        this.hashes = /* @__PURE__ */ new Set();
+        this.skipped = 0;
+      }
+      /** @param {any} value */
+      insert(value) {
+        if (value === null || value === void 0) return;
+        const h = hashParquetValue(value, this.element);
+        if (h === void 0) {
+          this.skipped++;
+          return;
+        }
+        this.hashes.add(h);
+      }
+      /** @returns {Uint32Array | undefined} */
+      finalize() {
+        if (this.skipped > 0 || this.hashes.size === 0) return void 0;
+        let numBytes = optimalNumBytes(this.hashes.size, this.fpp);
+        while (numBytes > this.maxBytes && numBytes > MIN_BYTES) numBytes >>= 1;
+        if (numBytes > this.maxBytes) return void 0;
+        const blocks = new Uint32Array(numBytes >> 2);
+        for (const h of this.hashes) sbbfInsert(blocks, h);
+        return blocks;
+      }
+    };
+  }
+});
+
+// node_modules/hyparquet/src/constants.js
+var ParquetTypes, Encodings, FieldRepetitionTypes, ConvertedTypes, CompressionCodecs, PageTypes, BoundaryOrders, EdgeInterpolationAlgorithms;
+var init_constants = __esm({
+  "node_modules/hyparquet/src/constants.js"() {
+    ParquetTypes = [
+      "BOOLEAN",
+      "INT32",
+      "INT64",
+      "INT96",
+      // deprecated
+      "FLOAT",
+      "DOUBLE",
+      "BYTE_ARRAY",
+      "FIXED_LEN_BYTE_ARRAY"
+    ];
+    Encodings = [
+      "PLAIN",
+      "GROUP_VAR_INT",
+      // deprecated
+      "PLAIN_DICTIONARY",
+      "RLE",
+      "BIT_PACKED",
+      // deprecated
+      "DELTA_BINARY_PACKED",
+      "DELTA_LENGTH_BYTE_ARRAY",
+      "DELTA_BYTE_ARRAY",
+      "RLE_DICTIONARY",
+      "BYTE_STREAM_SPLIT",
+      "ALP"
+    ];
+    FieldRepetitionTypes = [
+      "REQUIRED",
+      "OPTIONAL",
+      "REPEATED"
+    ];
+    ConvertedTypes = [
+      "UTF8",
+      "MAP",
+      "MAP_KEY_VALUE",
+      "LIST",
+      "ENUM",
+      "DECIMAL",
+      "DATE",
+      "TIME_MILLIS",
+      "TIME_MICROS",
+      "TIMESTAMP_MILLIS",
+      "TIMESTAMP_MICROS",
+      "UINT_8",
+      "UINT_16",
+      "UINT_32",
+      "UINT_64",
+      "INT_8",
+      "INT_16",
+      "INT_32",
+      "INT_64",
+      "JSON",
+      "BSON",
+      "INTERVAL"
+    ];
+    CompressionCodecs = [
+      "UNCOMPRESSED",
+      "SNAPPY",
+      "GZIP",
+      "LZO",
+      "BROTLI",
+      "LZ4",
+      "ZSTD",
+      "LZ4_RAW"
+    ];
+    PageTypes = [
+      "DATA_PAGE",
+      "INDEX_PAGE",
+      "DICTIONARY_PAGE",
+      "DATA_PAGE_V2"
+    ];
+    BoundaryOrders = [
+      "UNORDERED",
+      "ASCENDING",
+      "DESCENDING"
+    ];
+    EdgeInterpolationAlgorithms = [
+      "SPHERICAL",
+      "VINCENTY",
+      "THOMAS",
+      "ANDOYER",
+      "KARNEY"
+    ];
+  }
+});
+
+// node_modules/hyparquet-writer/src/alp.js
+function writeALP(writer, values, type) {
+  let typed;
+  if (type === "FLOAT") {
+    typed = values instanceof Float32Array ? values : Float32Array.from(values);
+  } else if (type === "DOUBLE") {
+    typed = values instanceof Float64Array ? values : Float64Array.from(values);
+  } else {
+    throw new Error(`ALP encoding unsupported type: ${type}`);
+  }
+  const numVectors = Math.ceil(typed.length / VECTOR_SIZE);
+  const presets = choosePresets(typed, numVectors);
+  const vectors = [];
+  for (let v = 0; v < numVectors; v++) {
+    const vector = new ByteWriter();
+    writeVector(vector, typed.subarray(v * VECTOR_SIZE, (v + 1) * VECTOR_SIZE), presets);
+    vectors.push(vector.getBytes());
+  }
+  writer.appendUint8(0);
+  writer.appendUint8(0);
+  writer.appendUint8(LOG_VECTOR_SIZE);
+  writer.appendInt32(typed.length);
+  let offset = numVectors * 4;
+  for (const vector of vectors) {
+    writer.appendUint32(offset);
+    offset += vector.length;
+  }
+  for (const vector of vectors) {
+    writer.appendBytes(vector);
+  }
+}
+function writeVector(writer, values, presets) {
+  const isFloat2 = values instanceof Float32Array;
+  const [exponent, factor] = presets.length === 1 ? presets[0] : bestExponentFactor(values, presets, SAMPLE_SIZE);
+  const encoded = new Float64Array(values.length);
+  const exceptions = [];
+  let placeholder;
+  for (let i = 0; i < values.length; i++) {
+    const enc = encode(values[i], exponent, factor, isFloat2);
+    if (enc === void 0) {
+      exceptions.push(i);
+    } else {
+      encoded[i] = enc;
+      placeholder ??= enc;
+    }
+  }
+  for (const pos of exceptions) {
+    encoded[pos] = placeholder ?? 0;
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  for (const enc of encoded) {
+    if (enc < min) min = enc;
+    if (enc > max) max = enc;
+  }
+  const bitWidth2 = Math.min(bitLength(max - min), 64);
+  writer.appendUint8(exponent);
+  writer.appendUint8(factor);
+  writer.appendUint8(exceptions.length & 255);
+  writer.appendUint8(exceptions.length >> 8);
+  if (isFloat2) {
+    writer.appendInt32(min);
+  } else {
+    writer.appendInt64(BigInt(min));
+  }
+  writer.appendUint8(bitWidth2);
+  packBits(writer, encoded, min, bitWidth2);
+  for (const pos of exceptions) {
+    writer.appendUint8(pos & 255);
+    writer.appendUint8(pos >> 8);
+  }
+  const size = values.BYTES_PER_ELEMENT;
+  const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+  for (const pos of exceptions) {
+    writer.appendBytes(bytes.subarray(pos * size, (pos + 1) * size));
+  }
+}
+function encode(value, e, f, isFloat2) {
+  if (!Number.isFinite(value) || Object.is(value, -0)) return;
+  const encoded = Math.round(value * POW10[e] * POW10_NEG[f]);
+  if (isFloat2) {
+    if (encoded < -2147483648 || encoded > 2147483647) return;
+    if (Math.fround(Math.fround(Math.fround(encoded) * POW10F[f]) * POW10F_NEG[e]) === value) return encoded;
+  } else {
+    if (encoded < -TWO_63 || encoded >= TWO_63) return;
+    if (encoded * POW10[f] * POW10_NEG[e] === value) return encoded;
+  }
+}
+function choosePresets(values, numVectors) {
+  const maxExponent = values instanceof Float32Array ? 10 : 18;
+  const all = [];
+  for (let e = 0; e <= maxExponent; e++) {
+    for (let f = 0; f <= e; f++) {
+      all.push([e, f]);
+    }
+  }
+  const counts = /* @__PURE__ */ new Map();
+  const sampledVectors = Math.min(PRESET_VECTORS, numVectors);
+  for (let i = 0; i < sampledVectors; i++) {
+    const v = Math.floor(i * numVectors / sampledVectors);
+    const best = bestExponentFactor(values.subarray(v * VECTOR_SIZE, (v + 1) * VECTOR_SIZE), all, PRESET_SAMPLE_SIZE);
+    counts.set(best, (counts.get(best) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_PRESETS).map(([ef]) => ef);
+}
+function bestExponentFactor(values, candidates, sampleSize) {
+  const isFloat2 = values instanceof Float32Array;
+  const sampleCount = Math.min(sampleSize, values.length);
+  const step = values.length / sampleCount;
+  const exceptionBits = (2 + values.BYTES_PER_ELEMENT) * 8;
+  let best = candidates[0];
+  let bestCost = Infinity;
+  for (const candidate of candidates) {
+    const [e, f] = candidate;
+    let exceptions = 0;
+    let min = Infinity;
+    let max = -Infinity;
+    for (let s = 0; s < sampleCount; s++) {
+      const enc = encode(values[Math.floor(s * step)], e, f, isFloat2);
+      if (enc === void 0) {
+        exceptions++;
+      } else {
+        if (enc < min) min = enc;
+        if (enc > max) max = enc;
+      }
+    }
+    const bitWidth2 = max > min ? bitLength(max - min) : 0;
+    const cost = sampleCount * bitWidth2 + exceptions * exceptionBits;
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = candidate;
+    }
+  }
+  return best;
+}
+function bitLength(value) {
+  if (value < TWO_32) return 32 - Math.clz32(value);
+  return 32 + bitLength(Math.floor(value / TWO_32));
+}
+function packBits(writer, encoded, min, bitWidth2) {
+  if (!bitWidth2) return;
+  let buffer = 0;
+  let bits = 0;
+  function pack(value, width) {
+    while (width > 0) {
+      const take = Math.min(8 - bits, width);
+      buffer |= (value & (1 << take) - 1) << bits;
+      value >>>= take;
+      bits += take;
+      width -= take;
+      if (bits === 8) {
+        writer.appendUint8(buffer);
+        buffer = 0;
+        bits = 0;
+      }
+    }
+  }
+  const loWidth = Math.min(bitWidth2, 32);
+  const hiWidth = bitWidth2 - loWidth;
+  for (const enc of encoded) {
+    const delta = enc - min;
+    if (Number.isSafeInteger(delta)) {
+      pack(delta % TWO_32, loWidth);
+      if (hiWidth) pack(Math.floor(delta / TWO_32), hiWidth);
+    } else {
+      const big = BigInt(enc) - BigInt(min);
+      pack(Number(big & 0xffffffffn), loWidth);
+      pack(Number(big >> 32n), hiWidth);
+    }
+  }
+  if (bits) writer.appendUint8(buffer);
+}
+var LOG_VECTOR_SIZE, VECTOR_SIZE, SAMPLE_SIZE, PRESET_SAMPLE_SIZE, PRESET_VECTORS, MAX_PRESETS, POW10, POW10_NEG, POW10F, POW10F_NEG, TWO_32, TWO_63;
+var init_alp = __esm({
+  "node_modules/hyparquet-writer/src/alp.js"() {
+    init_bytewriter();
+    LOG_VECTOR_SIZE = 10;
+    VECTOR_SIZE = 1 << LOG_VECTOR_SIZE;
+    SAMPLE_SIZE = 256;
+    PRESET_SAMPLE_SIZE = 32;
+    PRESET_VECTORS = 8;
+    MAX_PRESETS = 5;
+    POW10 = [
+      1,
+      10,
+      100,
+      1e3,
+      1e4,
+      1e5,
+      1e6,
+      1e7,
+      1e8,
+      1e9,
+      1e10,
+      1e11,
+      1e12,
+      1e13,
+      1e14,
+      1e15,
+      1e16,
+      1e17,
+      1e18
+    ];
+    POW10_NEG = [
+      1,
+      0.1,
+      0.01,
+      1e-3,
+      1e-4,
+      1e-5,
+      1e-6,
+      1e-7,
+      1e-8,
+      1e-9,
+      1e-10,
+      1e-11,
+      1e-12,
+      1e-13,
+      1e-14,
+      1e-15,
+      1e-16,
+      1e-17,
+      1e-18
+    ];
+    POW10F = POW10.slice(0, 11).map(Math.fround);
+    POW10F_NEG = POW10_NEG.slice(0, 11).map(Math.fround);
+    TWO_32 = 2 ** 32;
+    TWO_63 = 2 ** 63;
+  }
+});
+
+// node_modules/hyparquet-writer/src/delta.js
+function deltaBinaryPack(writer, values, type) {
+  if (values.length === 0) {
+    writer.appendVarInt(BLOCK_SIZE);
+    writer.appendVarInt(MINIBLOCKS_PER_BLOCK);
+    writer.appendVarInt(0);
+    writer.appendVarInt(0);
+    return;
+  }
+  if (typeof values[0] !== "number" && typeof values[0] !== "bigint") {
+    throw new Error("deltaBinaryPack only supports number or bigint arrays");
+  }
+  if (usesInt32NumberPath(values)) {
+    deltaBinaryPackInt32(writer, values, type === "INT32");
+  } else {
+    deltaBinaryPackBigInt(writer, values, type === "INT32" ? 32 : 64);
+  }
+}
+function usesInt32NumberPath(values) {
+  if (values instanceof Int32Array) return true;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (typeof value !== "number" || value !== (value | 0)) return false;
+  }
+  return true;
+}
+function deltaBinaryPackInt32(writer, values, wrap) {
+  const count = values.length;
+  writer.appendVarInt(BLOCK_SIZE);
+  writer.appendVarInt(MINIBLOCKS_PER_BLOCK);
+  writer.appendVarInt(count);
+  appendZigZagNumber(writer, values[0]);
+  const packedByBitWidth = [];
+  const blockDeltas = new Float64Array(BLOCK_SIZE);
+  const bitWidths = new Uint8Array(MINIBLOCKS_PER_BLOCK);
+  let index = 1;
+  while (index < count) {
+    const blockEnd = Math.min(index + BLOCK_SIZE, count);
+    const blockSize = blockEnd - index;
+    const firstDelta = wrap ? values[index] - values[index - 1] | 0 : values[index] - values[index - 1];
+    let previous = values[index];
+    let constantEnd = index + 1;
+    while (constantEnd < blockEnd) {
+      const value = values[constantEnd];
+      if ((wrap ? value - previous | 0 : value - previous) !== firstDelta) break;
+      previous = value;
+      constantEnd++;
+    }
+    if (constantEnd === blockEnd) {
+      appendZigZagNumber(writer, firstDelta);
+      writer.appendUint32(0);
+      index = blockEnd;
+      continue;
+    }
+    let minDelta = firstDelta;
+    blockDeltas[0] = minDelta;
+    for (let i = 1; i < blockSize; i++) {
+      const delta = wrap ? values[index + i] - values[index + i - 1] | 0 : values[index + i] - values[index + i - 1];
+      blockDeltas[i] = delta;
+      if (delta < minDelta) minDelta = delta;
+    }
+    appendZigZagNumber(writer, minDelta);
+    for (let mb = 0; mb < MINIBLOCKS_PER_BLOCK; mb++) {
+      const mbStart = mb * VALUES_PER_MINIBLOCK;
+      const mbEnd = Math.min(mbStart + VALUES_PER_MINIBLOCK, blockSize);
+      let maxAdjusted = 0;
+      for (let i = mbStart; i < mbEnd; i++) {
+        const adjusted = blockDeltas[i] - minDelta;
+        if (adjusted > maxAdjusted) maxAdjusted = adjusted;
+      }
+      bitWidths[mb] = bitWidthNumber(maxAdjusted);
+    }
+    writer.appendBytes(bitWidths);
+    for (let mb = 0; mb < MINIBLOCKS_PER_BLOCK; mb++) {
+      const bitWidth2 = bitWidths[mb];
+      if (bitWidth2 === 0) continue;
+      const mbStart = mb * VALUES_PER_MINIBLOCK;
+      const mbEnd = Math.min(mbStart + VALUES_PER_MINIBLOCK, blockSize);
+      const packed = packedByBitWidth[bitWidth2] ??= new Uint8Array(bitWidth2 * 4);
+      let byteIndex = 0;
+      let buffer = 0;
+      let bitsUsed = 0;
+      if (bitWidth2 <= 25) {
+        for (let i = 0; i < VALUES_PER_MINIBLOCK; i++) {
+          const adjusted = mbStart + i < mbEnd ? blockDeltas[mbStart + i] - minDelta : 0;
+          buffer |= adjusted << bitsUsed;
+          bitsUsed += bitWidth2;
+          while (bitsUsed >= 8) {
+            packed[byteIndex++] = buffer & 255;
+            buffer >>>= 8;
+            bitsUsed -= 8;
+          }
+        }
+      } else {
+        for (let i = 0; i < VALUES_PER_MINIBLOCK; i++) {
+          const adjusted = mbStart + i < mbEnd ? blockDeltas[mbStart + i] - minDelta : 0;
+          buffer += adjusted * 2 ** bitsUsed;
+          bitsUsed += bitWidth2;
+          while (bitsUsed >= 8) {
+            packed[byteIndex++] = buffer % 256;
+            buffer = Math.floor(buffer / 256);
+            bitsUsed -= 8;
+          }
+        }
+      }
+      writer.appendBytes(packed);
+    }
+    index = blockEnd;
+  }
+}
+function deltaBinaryPackBigInt(writer, values, bits) {
+  const count = values.length;
+  writer.appendVarInt(BLOCK_SIZE);
+  writer.appendVarInt(MINIBLOCKS_PER_BLOCK);
+  writer.appendVarInt(count);
+  writer.appendZigZag(BigInt.asIntN(bits, BigInt(values[0])));
+  const blockDeltas = new BigInt64Array(BLOCK_SIZE);
+  const bitWidths = new Uint8Array(MINIBLOCKS_PER_BLOCK);
+  let index = 1;
+  while (index < count) {
+    const blockEnd = Math.min(index + BLOCK_SIZE, count);
+    const blockSize = blockEnd - index;
+    let minDelta = 0n;
+    for (let i = 0; i < blockSize; i++) {
+      blockDeltas[i] = BigInt(values[index + i]) - BigInt(values[index + i - 1]);
+      if (bits === 32) blockDeltas[i] = BigInt.asIntN(32, blockDeltas[i]);
+      const delta = blockDeltas[i];
+      if (i === 0 || delta < minDelta) minDelta = delta;
+    }
+    writer.appendZigZag(minDelta);
+    for (let mb = 0; mb < MINIBLOCKS_PER_BLOCK; mb++) {
+      const mbStart = mb * VALUES_PER_MINIBLOCK;
+      const mbEnd = Math.min(mbStart + VALUES_PER_MINIBLOCK, blockSize);
+      let maxAdjusted = 0n;
+      for (let i = mbStart; i < mbEnd; i++) {
+        const adjusted = blockDeltas[i] - minDelta;
+        if (adjusted > maxAdjusted) maxAdjusted = adjusted;
+      }
+      bitWidths[mb] = bitWidth(maxAdjusted);
+    }
+    writer.appendBytes(bitWidths);
+    for (let mb = 0; mb < MINIBLOCKS_PER_BLOCK; mb++) {
+      const bitWidth2 = bitWidths[mb];
+      if (bitWidth2 === 0) continue;
+      const mbStart = mb * VALUES_PER_MINIBLOCK;
+      const mbEnd = Math.min(mbStart + VALUES_PER_MINIBLOCK, blockSize);
+      let buffer = 0n;
+      let bitsUsed = 0;
+      for (let i = 0; i < VALUES_PER_MINIBLOCK; i++) {
+        const adjusted = mbStart + i < mbEnd ? blockDeltas[mbStart + i] - minDelta : 0n;
+        buffer |= adjusted << BigInt(bitsUsed);
+        bitsUsed += bitWidth2;
+        while (bitsUsed >= 8) {
+          writer.appendUint8(Number(buffer & 0xffn));
+          buffer >>= 8n;
+          bitsUsed -= 8;
+        }
+      }
+    }
+    index = blockEnd;
+  }
+}
+function appendZigZagNumber(writer, value) {
+  let encoded = value < 0 ? -value * 2 - 1 : value * 2;
+  while (encoded >= 128) {
+    writer.appendUint8(encoded % 128 + 128);
+    encoded = Math.floor(encoded / 128);
+  }
+  writer.appendUint8(encoded);
+}
+function bitWidthNumber(value) {
+  if (value === 0) return 0;
+  return value > 4294967295 ? 33 : 32 - Math.clz32(value);
+}
+function deltaLengthByteArray(writer, values) {
+  const lengths = new Int32Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (!(value instanceof Uint8Array)) {
+      throw new Error("deltaLengthByteArray expects Uint8Array values");
+    }
+    lengths[i] = value.length;
+  }
+  deltaBinaryPack(writer, lengths, "INT32");
+  for (const value of values) {
+    writer.appendBytes(value);
+  }
+}
+function deltaByteArray(writer, values) {
+  if (values.length === 0) {
+    deltaBinaryPack(writer, [], "INT32");
+    deltaBinaryPack(writer, [], "INT32");
+    return;
+  }
+  const prefixLengths = new Int32Array(values.length);
+  const suffixLengths = new Int32Array(values.length);
+  const value = values[0];
+  if (!(value instanceof Uint8Array)) {
+    throw new Error("deltaByteArray expects Uint8Array values");
+  }
+  prefixLengths[0] = 0;
+  suffixLengths[0] = value.length;
+  for (let i = 1; i < values.length; i++) {
+    const prev = values[i - 1];
+    const curr = values[i];
+    let prefixLen;
+    if (curr === prev) {
+      prefixLen = curr.length;
+    } else {
+      if (!(curr instanceof Uint8Array)) {
+        throw new Error("deltaByteArray expects Uint8Array values");
+      }
+      prefixLen = 0;
+      const maxPrefix = Math.min(prev.length, curr.length);
+      while (prefixLen < maxPrefix && prev[prefixLen] === curr[prefixLen]) {
+        prefixLen++;
+      }
+    }
+    prefixLengths[i] = prefixLen;
+    suffixLengths[i] = curr.length - prefixLen;
+  }
+  deltaBinaryPack(writer, prefixLengths, "INT32");
+  deltaBinaryPack(writer, suffixLengths, "INT32");
+  for (let i = 0; i < values.length; i++) {
+    if (suffixLengths[i] > 0) {
+      writer.appendBytes(values[i].subarray(prefixLengths[i]));
+    }
+  }
+}
+function bitWidth(value) {
+  if (value === 0n) return 0;
+  let bits = 0;
+  while (value > 0n) {
+    bits++;
+    value >>= 1n;
+  }
+  return bits;
+}
+var BLOCK_SIZE, MINIBLOCKS_PER_BLOCK, VALUES_PER_MINIBLOCK;
+var init_delta = __esm({
+  "node_modules/hyparquet-writer/src/delta.js"() {
+    BLOCK_SIZE = 128;
+    MINIBLOCKS_PER_BLOCK = 4;
+    VALUES_PER_MINIBLOCK = BLOCK_SIZE / MINIBLOCKS_PER_BLOCK;
+  }
+});
+
+// node_modules/hyparquet-writer/src/encoding.js
+function writeRleBitPackedHybrid(writer, values, bitWidth2) {
+  const offsetStart = writer.offset;
+  let pendingBitPackedGroups = 0;
+  let bitPackedStart = 0;
+  let i = 0;
+  while (i < values.length) {
+    let rleCount = 1;
+    const firstVal = values[i];
+    while (i + rleCount < values.length && values[i + rleCount] === firstVal) {
+      rleCount++;
+    }
+    if (rleCount >= 8) {
+      if (pendingBitPackedGroups) {
+        writeBitPackedGroups(writer, values, bitPackedStart, pendingBitPackedGroups, bitWidth2);
+        pendingBitPackedGroups = 0;
+      }
+      writeRleRun(writer, firstVal, rleCount, bitWidth2);
+      i += rleCount;
+    } else {
+      if (pendingBitPackedGroups === 0) {
+        bitPackedStart = i;
+      }
+      pendingBitPackedGroups++;
+      i += 8;
+    }
+  }
+  if (pendingBitPackedGroups) {
+    writeBitPackedGroups(writer, values, bitPackedStart, pendingBitPackedGroups, bitWidth2);
+  }
+  return writer.offset - offsetStart;
+}
+function writeRleRun(writer, value, count, bitWidth2) {
+  writer.appendVarInt(count << 1);
+  const width = bitWidth2 + 7 >> 3;
+  for (let j = 0; j < width; j++) {
+    writer.appendUint8(value >> (j << 3) & 255);
+  }
+}
+function writeBitPackedGroups(writer, values, start, numGroups, bitWidth2) {
+  writer.appendVarInt(numGroups << 1 | 1);
+  if (bitWidth2 === 0) return;
+  const mask = (1 << bitWidth2) - 1;
+  let buffer = 0;
+  let bitsUsed = 0;
+  const totalValues = numGroups * 8;
+  for (let i = 0; i < totalValues; i++) {
+    const idx = start + i;
+    const v = idx < values.length ? values[idx] & mask : 0;
+    buffer |= v << bitsUsed;
+    bitsUsed += bitWidth2;
+    while (bitsUsed >= 8) {
+      writer.appendUint8(buffer & 255);
+      buffer >>>= 8;
+      bitsUsed -= 8;
+    }
+  }
+  if (bitsUsed > 0) {
+    writer.appendUint8(buffer & 255);
+  }
+}
+var init_encoding = __esm({
+  "node_modules/hyparquet-writer/src/encoding.js"() {
+  }
+});
+
+// node_modules/hyparquet-writer/src/plain.js
+function writePlain(writer, values, type, fixedLength) {
+  if (type === "BOOLEAN") {
+    writePlainBoolean(writer, values);
+  } else if (type === "INT32") {
+    writePlainInt32(writer, values);
+  } else if (type === "INT64") {
+    writePlainInt64(writer, values);
+  } else if (type === "FLOAT") {
+    writePlainFloat(writer, values);
+  } else if (type === "DOUBLE") {
+    writePlainDouble(writer, values);
+  } else if (type === "BYTE_ARRAY") {
+    writePlainByteArray(writer, values);
+  } else if (type === "FIXED_LEN_BYTE_ARRAY") {
+    if (!fixedLength) throw new Error("parquet FIXED_LEN_BYTE_ARRAY expected type_length");
+    writePlainByteArrayFixed(writer, values, fixedLength);
+  } else {
+    throw new Error(`parquet unsupported type: ${type}`);
+  }
+}
+function writePlainBoolean(writer, values) {
+  let currentByte = 0;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (typeof value !== "boolean") throw new Error("parquet expected boolean value, got " + value);
+    const bitOffset = i % 8;
+    if (value) {
+      currentByte |= 1 << bitOffset;
+    }
+    if (bitOffset === 7) {
+      writer.appendUint8(currentByte);
+      currentByte = 0;
+    }
+  }
+  if (values.length % 8) {
+    writer.appendUint8(currentByte);
+  }
+}
+function writePlainInt32(writer, values) {
+  for (const value of values) {
+    if (!Number.isSafeInteger(value)) throw new Error("parquet expected integer value, got " + value);
+    if (value < -2147483648 || value > 2147483647) throw new Error("parquet expected int32 value, got " + value);
+    writer.appendInt32(value);
+  }
+}
+function writePlainInt64(writer, values) {
+  for (const value of values) {
+    if (typeof value !== "bigint") throw new Error("parquet expected bigint value, got " + value);
+    writer.appendInt64(value);
+  }
+}
+function writePlainFloat(writer, values) {
+  for (const value of values) {
+    if (typeof value !== "number") throw new Error("parquet expected number value, got " + value);
+    writer.appendFloat32(value);
+  }
+}
+function writePlainDouble(writer, values) {
+  for (const value of values) {
+    if (typeof value !== "number") throw new Error("parquet expected number value, got " + value);
+    writer.appendFloat64(value);
+  }
+}
+function writePlainByteArray(writer, values) {
+  for (const value of values) {
+    let bytes = value;
+    if (typeof bytes === "string") {
+      bytes = new TextEncoder().encode(value);
+    }
+    if (!(bytes instanceof Uint8Array)) {
+      throw new Error("parquet expected Uint8Array value, got " + typeof bytes);
+    }
+    writer.appendUint32(bytes.length);
+    writer.appendBytes(bytes);
+  }
+}
+function writePlainByteArrayFixed(writer, values, fixedLength) {
+  for (const value of values) {
+    if (!(value instanceof Uint8Array)) throw new Error("parquet expected Uint8Array value, got " + typeof value);
+    if (value.length !== fixedLength) throw new Error(`parquet expected Uint8Array of length ${fixedLength}`);
+    writer.appendBytes(value);
+  }
+}
+var init_plain = __esm({
+  "node_modules/hyparquet-writer/src/plain.js"() {
+  }
+});
+
+// node_modules/hyparquet/src/schema.js
+function schemaTree(schema2, rootIndex, path2) {
+  const element = schema2[rootIndex];
+  const children = [];
+  let count = 1;
+  if (element.num_children) {
+    while (children.length < element.num_children) {
+      const childElement = schema2[rootIndex + count];
+      const child = schemaTree(schema2, rootIndex + count, [...path2, childElement.name]);
+      count += child.count;
+      children.push(child);
+    }
+  }
+  return { count, element, children, path: path2 };
+}
+function getSchemaPath(schema2, name) {
+  return getTreePath(schemaTree(schema2, 0, []), name);
+}
+function getTreePath(tree, name) {
+  const path2 = [tree];
+  for (const part of name) {
+    const child = tree.children.find((child2) => child2.element.name === part);
+    if (!child) throw new Error(`parquet schema element not found: ${name}`);
+    path2.push(child);
+    tree = child;
+  }
+  return path2;
+}
+function getMaxDefinitionLevel(schemaPath) {
+  let maxLevel = 0;
+  for (const { element } of schemaPath.slice(1)) {
+    if (element.repetition_type !== "REQUIRED") {
+      maxLevel++;
+    }
+  }
+  return maxLevel;
+}
+function isListLike(schema2) {
+  if (!schema2) return false;
+  if (schema2.element.converted_type !== "LIST") return false;
+  if (schema2.children.length > 1) return false;
+  const firstChild = schema2.children[0];
+  if (firstChild.children.length > 1) return false;
+  if (firstChild.element.repetition_type !== "REPEATED") return false;
+  return true;
+}
+function isMapLike(schema2) {
+  if (!schema2) return false;
+  if (schema2.element.converted_type !== "MAP") return false;
+  if (schema2.children.length > 1) return false;
+  const firstChild = schema2.children[0];
+  if (firstChild.children.length !== 2) return false;
+  if (firstChild.element.repetition_type !== "REPEATED") return false;
+  const keyChild = firstChild.children.find((child) => child.element.name === "key");
+  if (keyChild?.element.repetition_type === "REPEATED") return false;
+  const valueChild = firstChild.children.find((child) => child.element.name === "value");
+  if (valueChild?.element.repetition_type === "REPEATED") return false;
+  return true;
+}
+var init_schema = __esm({
+  "node_modules/hyparquet/src/schema.js"() {
+  }
+});
+
+// node_modules/hyparquet/src/metadata.js
+function parquetSchema({ schema: schema2 }) {
+  return getSchemaPath(schema2, [])[0];
+}
+var defaultInitialFetchSize, decoder;
+var init_metadata = __esm({
+  "node_modules/hyparquet/src/metadata.js"() {
+    init_schema();
+    defaultInitialFetchSize = 1 << 19;
+    decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  }
+});
+
+// node_modules/hyparquet/src/utils.js
+function toJson(obj) {
+  if (obj === void 0) return null;
+  if (typeof obj === "bigint") return Number(obj);
+  if (Object.is(obj, -0)) return 0;
+  if (Array.isArray(obj)) return obj.map(toJson);
+  if (obj instanceof Uint8Array) return Array.from(obj);
+  if (obj instanceof Date) return obj.toISOString();
+  if (obj instanceof Object) {
+    const newObj = {};
+    for (const key of Object.keys(obj)) {
+      if (obj[key] === void 0) continue;
+      newObj[key] = toJson(obj[key]);
+    }
+    return newObj;
+  }
+  return obj;
+}
+var init_utils = __esm({
+  "node_modules/hyparquet/src/utils.js"() {
+  }
+});
+
+// node_modules/hyparquet/src/index.js
+var init_src = __esm({
+  "node_modules/hyparquet/src/index.js"() {
+    init_metadata();
+    init_utils();
+  }
+});
+
+// node_modules/hyparquet/src/node.js
+var init_node = __esm({
+  "node_modules/hyparquet/src/node.js"() {
+    init_src();
+  }
+});
+
+// node_modules/hyparquet-writer/src/variant.js
+function encodeVariantColumn(values, shredding, column) {
+  if (column?.required) {
+    for (let i = 0; i < values.length; i++) {
+      if (values[i] === void 0) {
+        throw new Error(`required variant column ${column.name} has undefined value at index ${i}`);
+      }
+    }
+  }
+  const scratchWriters = [];
+  const shreddingConfig = shredding && normalizeShreddingConfig(shredding);
+  if (shreddingConfig) {
+    const metadataCache = /* @__PURE__ */ new Map();
+    return values.map((value) => {
+      if (value === void 0) return null;
+      const keys = /* @__PURE__ */ new Set();
+      collectKeys(value, keys);
+      const { metadata: metadata2, keyIndex: keyIndex2 } = getVariantRowMetadata(keys, metadataCache);
+      return { metadata: metadata2, ...encodeShredded(value, shreddingConfig, keyIndex2, true, scratchWriters) };
+    });
+  }
+  const dictionary2 = buildVariantDictionary(values);
+  const metadata = writeVariantMetadata(dictionary2);
+  const keyIndex = /* @__PURE__ */ new Map();
+  for (let i = 0; i < dictionary2.length; i++) {
+    keyIndex.set(dictionary2[i], i);
+  }
+  return values.map((value) => {
+    if (value === void 0) return null;
+    return { metadata, value: writeVariantValue(value, keyIndex, scratchWriters) };
+  });
+}
+function encodeShredded(value, shredType, keyIndex, allowPartialObjects, scratchWriters) {
+  if (value === null || value === void 0) {
+    return { value: VARIANT_NULL, typed_value: null };
+  }
+  if (Array.isArray(shredType)) {
+    if (!Array.isArray(value)) {
+      return { value: writeVariantValue(value, keyIndex, scratchWriters), typed_value: null };
+    }
+    const elemShred = shredType[0];
+    return {
+      value: null,
+      typed_value: value.map((el) => encodeShredded(el, elemShred, keyIndex, false, scratchWriters))
+    };
+  }
+  if (typeof shredType === "object") {
+    if (typeof value !== "object" || Array.isArray(value) || value instanceof Date || value instanceof Uint8Array) {
+      return { value: writeVariantValue(value, keyIndex, scratchWriters), typed_value: null };
+    }
+    const remaining = {};
+    let hasRemaining = false;
+    for (const k of Object.keys(value)) {
+      if (k in shredType || value[k] === void 0) continue;
+      remaining[k] = value[k];
+      hasRemaining = true;
+    }
+    if (hasRemaining && !allowPartialObjects) {
+      return { value: writeVariantValue(value, keyIndex, scratchWriters), typed_value: null };
+    }
+    const fieldNames = Object.keys(shredType);
+    const hasMissingFieldConflict = fieldNames.some(
+      (fieldName) => (!Object.prototype.hasOwnProperty.call(value, fieldName) || value[fieldName] === void 0) && keyIndex.has(fieldName)
+    );
+    if (hasMissingFieldConflict) {
+      return { value: writeVariantValue(value, keyIndex, scratchWriters), typed_value: null };
+    }
+    const typedValue = {};
+    for (const fieldName of fieldNames) {
+      if (!Object.prototype.hasOwnProperty.call(value, fieldName) || value[fieldName] === void 0) {
+        continue;
+      }
+      typedValue[fieldName] = encodeShredded(
+        value[fieldName],
+        shredType[fieldName],
+        keyIndex,
+        false,
+        scratchWriters
+      );
+    }
+    const binaryValue = hasRemaining ? writeVariantValue(remaining, keyIndex, scratchWriters) : null;
+    return { value: binaryValue, typed_value: typedValue };
+  }
+  if (matchesType(value, shredType)) {
+    return { value: null, typed_value: value };
+  }
+  return { value: writeVariantValue(value, keyIndex, scratchWriters), typed_value: null };
+}
+function getVariantRowMetadata(keys, metadataCache) {
+  if (keys.size === 0) {
+    return { metadata: EMPTY_METADATA, keyIndex: EMPTY_KEY_INDEX };
+  }
+  const dictionary2 = [...keys].sort();
+  const cacheKey = dictionary2.join("\0");
+  const cached = metadataCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  const metadata = writeVariantMetadata(dictionary2);
+  const keyIndex = /* @__PURE__ */ new Map();
+  for (let i = 0; i < dictionary2.length; i++) keyIndex.set(dictionary2[i], i);
+  const rowMetadata = { metadata, keyIndex };
+  metadataCache.set(cacheKey, rowMetadata);
+  return rowMetadata;
+}
+function matchesType(value, type) {
+  if (value === null || value === void 0) return false;
+  switch (type) {
+    case "BOOLEAN":
+      return typeof value === "boolean";
+    case "INT32":
+      return typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
+    case "INT64":
+      return typeof value === "bigint" && value >= INT64_MIN && value <= INT64_MAX;
+    case "FLOAT":
+      return typeof value === "number";
+    case "DOUBLE":
+      return typeof value === "number";
+    case "STRING":
+      return typeof value === "string";
+    case "TIMESTAMP":
+      return value instanceof Date;
+    default:
+      return false;
+  }
+}
+function autoDetectShredding(values) {
+  const detected = detectShred(values, 0);
+  if (detected === void 0 || typeof detected !== "object") return void 0;
+  const normalized = normalizeShreddingConfig(detected);
+  if (normalized === void 0 || countShredLeaves(normalized) > MAX_SHRED_LEAVES) return void 0;
+  return normalized;
+}
+function countShredLeaves(shredType) {
+  if (Array.isArray(shredType)) return shredType.length ? countShredLeaves(shredType[0]) : 0;
+  if (shredType && typeof shredType === "object") {
+    let leaves = 0;
+    for (const key of Object.keys(shredType)) leaves += countShredLeaves(shredType[key]);
+    return leaves;
+  }
+  return 1;
+}
+function detectShred(values, depth) {
+  const nonNull = [];
+  for (const v of values) {
+    if (v !== null && v !== void 0) nonNull.push(v);
+  }
+  if (!nonNull.length) return void 0;
+  if (nonNull.some(isPlainObject)) {
+    if (depth >= MAX_SHRED_DEPTH) return void 0;
+    const fieldValues = /* @__PURE__ */ new Map();
+    for (const v of nonNull) {
+      if (!isPlainObject(v)) continue;
+      for (const [key, fieldValue] of Object.entries(v)) {
+        if (fieldValue === void 0) continue;
+        const arr = fieldValues.get(key);
+        if (arr) arr.push(fieldValue);
+        else fieldValues.set(key, [fieldValue]);
+      }
+    }
+    const shredding = {};
+    for (const [key, vals] of fieldValues) {
+      const fieldShred = detectShred(vals, depth + 1);
+      if (fieldShred !== void 0) shredding[key] = fieldShred;
+    }
+    return Object.keys(shredding).length > 0 ? shredding : void 0;
+  }
+  if (nonNull.every(Array.isArray)) {
+    if (depth >= MAX_SHRED_DEPTH) return void 0;
+    const elements = [];
+    for (const arr of nonNull) for (const el of arr) elements.push(el);
+    const elemShred = detectShred(elements, depth + 1);
+    return elemShred === void 0 ? void 0 : [elemShred];
+  }
+  let jsType;
+  for (const v of nonNull) {
+    if (Array.isArray(v)) return void 0;
+    const t = v instanceof Date ? "date" : typeof v;
+    if (jsType === void 0) jsType = t;
+    else if (jsType !== t) return void 0;
+  }
+  return jsType ? jsTypeToBasicType(jsType) : void 0;
+}
+function isPlainObject(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date) && !(v instanceof Uint8Array);
+}
+function normalizeShreddingConfig(shredding) {
+  if (Array.isArray(shredding)) {
+    const elem = shredding.length ? normalizeShreddingConfig(shredding[0]) : void 0;
+    return elem === void 0 ? void 0 : [elem];
+  }
+  if (typeof shredding === "object") {
+    const normalized = {};
+    for (const [key, type] of Object.entries(shredding)) {
+      if (RESERVED_SHREDDING_FIELDS.has(key)) continue;
+      const norm = normalizeShreddingConfig(type);
+      if (norm !== void 0) normalized[key] = norm;
+    }
+    return Object.keys(normalized).length > 0 ? normalized : void 0;
+  }
+  return shredding;
+}
+function jsTypeToBasicType(jsType) {
+  switch (jsType) {
+    case "boolean":
+      return "BOOLEAN";
+    case "string":
+      return "STRING";
+    case "number":
+      return "DOUBLE";
+    case "bigint":
+      return "INT64";
+    case "date":
+      return "TIMESTAMP";
+    default:
+      return void 0;
+  }
+}
+function buildVariantDictionary(values) {
+  const keys = /* @__PURE__ */ new Set();
+  collectKeys(values, keys);
+  return [...keys].sort();
+}
+function collectKeys(value, keys) {
+  if (value === null || value === void 0) return;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectKeys(item, keys);
+    }
+    return;
+  }
+  if (value instanceof Date || value instanceof Uint8Array) return;
+  if (typeof value === "object") {
+    for (const key of Object.keys(value)) {
+      keys.add(key);
+      collectKeys(value[key], keys);
+    }
+  }
+}
+function writeVariantMetadata(dictionary2) {
+  const n = dictionary2.length;
+  const encoded = new Array(n);
+  let totalStringBytes = 0;
+  for (let i = 0; i < n; i++) {
+    const e = encoder.encode(dictionary2[i]);
+    encoded[i] = e;
+    totalStringBytes += e.length;
+  }
+  const offsetSize = byteWidth(totalStringBytes);
+  const header = 1 | 1 << 4 | offsetSize - 1 << 6;
+  const totalSize = 1 + offsetSize + (n + 1) * offsetSize + totalStringBytes;
+  const bytes = new Uint8Array(totalSize);
+  let offset = 0;
+  bytes[offset++] = header;
+  for (let j = 0; j < offsetSize; j++) bytes[offset++] = n >> j * 8 & 255;
+  let strOffset = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < offsetSize; j++) bytes[offset++] = strOffset >> j * 8 & 255;
+    strOffset += encoded[i].length;
+  }
+  for (let j = 0; j < offsetSize; j++) bytes[offset++] = strOffset >> j * 8 & 255;
+  for (let i = 0; i < n; i++) {
+    bytes.set(encoded[i], offset);
+    offset += encoded[i].length;
+  }
+  return bytes;
+}
+function writeVariantValue(value, keyIndex, scratchWriters) {
+  const writer = new ByteWriter(8);
+  writeValue(value, writer, keyIndex, scratchWriters);
+  return writer.getBytes();
+}
+function writeValue(val, writer, keyIndex, scratchWriters) {
+  if (val === null || val === void 0) {
+    writer.appendUint8(0);
+    return;
+  }
+  if (val === true) {
+    writer.appendUint8(4);
+    return;
+  }
+  if (val === false) {
+    writer.appendUint8(8);
+    return;
+  }
+  if (typeof val === "bigint") {
+    if (val < INT64_MIN || val > INT64_MAX) {
+      throw new RangeError(`variant bigint out of int64 range: ${val}`);
+    }
+    writer.appendUint8(6 << 2);
+    writer.appendInt64(val);
+    return;
+  }
+  if (typeof val === "number") {
+    if (Number.isInteger(val)) {
+      if (val >= -128 && val <= 127) {
+        writer.appendUint8(3 << 2);
+        writer.appendUint8(val & 255);
+        return;
+      }
+      if (val >= -32768 && val <= 32767) {
+        writer.appendUint8(4 << 2);
+        appendUnsignedLE(writer, val, 2);
+        return;
+      }
+      if (val >= -2147483648 && val <= 2147483647) {
+        writer.appendUint8(5 << 2);
+        writer.appendInt32(val);
+        return;
+      }
+    }
+    writer.appendUint8(7 << 2);
+    writer.appendFloat64(val);
+    return;
+  }
+  if (typeof val === "string") {
+    const strBytes = encoder.encode(val);
+    if (strBytes.length <= 63) {
+      writer.appendUint8(strBytes.length << 2 | 1);
+      writer.appendBytes(strBytes);
+    } else {
+      writer.appendUint8(16 << 2);
+      writer.appendUint32(strBytes.length);
+      writer.appendBytes(strBytes);
+    }
+    return;
+  }
+  if (val instanceof Date) {
+    writer.appendUint8(13 << 2);
+    writer.appendInt64(BigInt(val.getTime()) * 1000n);
+    return;
+  }
+  if (val instanceof Uint8Array) {
+    writer.appendUint8(15 << 2);
+    writer.appendUint32(val.length);
+    writer.appendBytes(val);
+    return;
+  }
+  if (Array.isArray(val)) {
+    writeVariantArray(val, writer, keyIndex, scratchWriters);
+    return;
+  }
+  if (typeof val === "object") {
+    writeVariantObject(val, writer, keyIndex, scratchWriters);
+    return;
+  }
+  throw new Error(`variant cannot encode value: ${val}`);
+}
+function writeVariantObject(obj, writer, keyIndex, scratchWriters) {
+  const entries = Object.keys(obj).filter((key) => obj[key] !== void 0).map((key) => {
+    const id = keyIndex.get(key);
+    if (id === void 0) throw new Error(`variant key not in dictionary: ${key}`);
+    return { id, key };
+  });
+  entries.sort((a, b) => a.id - b.id);
+  const numElements = entries.length;
+  const maxFieldId = numElements > 0 ? entries[numElements - 1].id : 0;
+  const idWidth = byteWidth(maxFieldId);
+  const scratch = scratchWriters.pop() ?? new ByteWriter(8);
+  const offsets = new Array(numElements + 1);
+  offsets[0] = 0;
+  for (let i = 0; i < numElements; i++) {
+    writeValue(obj[entries[i].key], scratch, keyIndex, scratchWriters);
+    offsets[i + 1] = scratch.index;
+  }
+  const offsetWidth = byteWidth(offsets[numElements]);
+  const isLarge = numElements > 255 ? 1 : 0;
+  writer.appendUint8((offsetWidth - 1 | idWidth - 1 << 2 | isLarge << 4) << 2 | 2);
+  if (isLarge) writer.appendUint32(numElements);
+  else writer.appendUint8(numElements);
+  for (const { id } of entries) appendUnsignedLE(writer, id, idWidth);
+  for (const off of offsets) appendUnsignedLE(writer, off, offsetWidth);
+  writer.appendBytes(scratch.getBytes());
+  scratch.index = 0;
+  scratch.offset = 0;
+  scratchWriters.push(scratch);
+}
+function writeVariantArray(arr, writer, keyIndex, scratchWriters) {
+  const numElements = arr.length;
+  const scratch = scratchWriters.pop() ?? new ByteWriter(8);
+  const offsets = new Array(numElements + 1);
+  offsets[0] = 0;
+  for (let i = 0; i < numElements; i++) {
+    writeValue(arr[i], scratch, keyIndex, scratchWriters);
+    offsets[i + 1] = scratch.index;
+  }
+  const offsetWidth = byteWidth(offsets[numElements]);
+  const isLarge = numElements > 255 ? 1 : 0;
+  writer.appendUint8((offsetWidth - 1 | isLarge << 2) << 2 | 3);
+  if (isLarge) writer.appendUint32(numElements);
+  else writer.appendUint8(numElements);
+  for (const off of offsets) appendUnsignedLE(writer, off, offsetWidth);
+  writer.appendBytes(scratch.getBytes());
+  scratch.index = 0;
+  scratch.offset = 0;
+  scratchWriters.push(scratch);
+}
+function byteWidth(maxValue) {
+  if (maxValue <= 255) return 1;
+  if (maxValue <= 65535) return 2;
+  if (maxValue <= 16777215) return 3;
+  return 4;
+}
+function appendUnsignedLE(writer, value, width) {
+  for (let i = 0; i < width; i++) {
+    writer.appendUint8(value >> i * 8 & 255);
+  }
+}
+var encoder, INT64_MIN, INT64_MAX, VARIANT_NULL, RESERVED_SHREDDING_FIELDS, EMPTY_KEY_INDEX, EMPTY_METADATA, MAX_SHRED_DEPTH, MAX_SHRED_LEAVES;
+var init_variant = __esm({
+  "node_modules/hyparquet-writer/src/variant.js"() {
+    init_bytewriter();
+    encoder = new TextEncoder();
+    INT64_MIN = -(2n ** 63n);
+    INT64_MAX = 2n ** 63n - 1n;
+    VARIANT_NULL = new Uint8Array([0]);
+    RESERVED_SHREDDING_FIELDS = /* @__PURE__ */ new Set(["value", "typed_value"]);
+    EMPTY_KEY_INDEX = /* @__PURE__ */ new Map();
+    EMPTY_METADATA = writeVariantMetadata([]);
+    MAX_SHRED_DEPTH = 3;
+    MAX_SHRED_LEAVES = 256;
+  }
+});
+
+// node_modules/hyparquet-writer/src/schema.js
+function schemaFromColumnData({ columnData, schemaOverrides }) {
+  const schema2 = [{
+    name: "root",
+    num_children: columnData.length
+  }];
+  for (const { name, data, type, nullable, shredding } of columnData) {
+    if (schemaOverrides?.[name]) {
+      const override = schemaOverrides[name];
+      if (type || nullable !== void 0) {
+        throw new Error(`cannot provide both type and schema override for column ${name}`);
+      }
+      if (override.name !== name) {
+        throw new Error(`schema override for column ${name} must have matching name, got ${override.name}`);
+      }
+      if (override.type === "FIXED_LEN_BYTE_ARRAY" && !override.type_length) {
+        throw new Error("schema override for FIXED_LEN_BYTE_ARRAY must include type_length");
+      }
+      if (override.num_children) {
+        throw new Error("schema override does not support nested types");
+      }
+      schema2.push(override);
+    } else if (type === "VARIANT") {
+      const repetition_type = nullable === false ? "REQUIRED" : "OPTIONAL";
+      const shreddingConfig = shredding && shredding !== true ? normalizeShreddingConfig(shredding) : void 0;
+      if (shreddingConfig) {
+        schema2.push(
+          { name, repetition_type, num_children: 3, logical_type: { type: "VARIANT" } },
+          { name: "metadata", type: "BYTE_ARRAY", repetition_type: "REQUIRED" },
+          { name: "value", type: "BYTE_ARRAY", repetition_type: "OPTIONAL" },
+          ...buildVariantTypedValue(shreddingConfig)
+        );
+      } else {
+        schema2.push(
+          { name, repetition_type, num_children: 2, logical_type: { type: "VARIANT" } },
+          { name: "metadata", type: "BYTE_ARRAY", repetition_type: "REQUIRED" },
+          { name: "value", type: "BYTE_ARRAY", repetition_type: "OPTIONAL" }
+        );
+      }
+    } else if (type === "FILE") {
+      const repetition_type = nullable === false ? "REQUIRED" : "OPTIONAL";
+      schema2.push(
+        { name, repetition_type, num_children: 6, logical_type: { type: "FILE" } },
+        { name: "uri", type: "BYTE_ARRAY", converted_type: "UTF8", repetition_type: "OPTIONAL" },
+        { name: "offset", type: "INT64", repetition_type: "OPTIONAL" },
+        { name: "size", type: "INT64", repetition_type: "OPTIONAL" },
+        { name: "content_type", type: "BYTE_ARRAY", converted_type: "UTF8", repetition_type: "OPTIONAL" },
+        { name: "checksum", type: "BYTE_ARRAY", converted_type: "UTF8", repetition_type: "OPTIONAL" },
+        { name: "inline", type: "BYTE_ARRAY", repetition_type: "OPTIONAL" }
+      );
+    } else if (type) {
+      schema2.push(basicTypeToSchemaElement(name, type, nullable));
+    } else {
+      schema2.push(autoSchemaElement(name, data.slice(0, 1e3)));
+    }
+  }
+  return schema2;
+}
+function buildVariantTypedValue(shredType) {
+  if (Array.isArray(shredType)) {
+    return [
+      { name: "typed_value", repetition_type: "OPTIONAL", converted_type: "LIST", num_children: 1 },
+      { name: "list", repetition_type: "REPEATED", num_children: 1 },
+      { name: "element", repetition_type: "REQUIRED", num_children: 2 },
+      { name: "value", type: "BYTE_ARRAY", repetition_type: "OPTIONAL" },
+      ...buildVariantTypedValue(shredType[0])
+    ];
+  }
+  if (typeof shredType === "object") {
+    const fieldNames = Object.keys(shredType);
+    const elements = [
+      { name: "typed_value", repetition_type: "OPTIONAL", num_children: fieldNames.length }
+    ];
+    for (const fieldName of fieldNames) {
+      elements.push(
+        { name: fieldName, repetition_type: "OPTIONAL", num_children: 2 },
+        { name: "value", type: "BYTE_ARRAY", repetition_type: "OPTIONAL" },
+        ...buildVariantTypedValue(shredType[fieldName])
+      );
+    }
+    return elements;
+  }
+  return [shreddedLeafElement(shredType)];
+}
+function shreddedLeafElement(type) {
+  switch (type) {
+    case "STRING":
+      return { name: "typed_value", type: "BYTE_ARRAY", converted_type: "UTF8", repetition_type: "OPTIONAL" };
+    case "INT32":
+      return { name: "typed_value", type: "INT32", repetition_type: "OPTIONAL" };
+    case "INT64":
+      return { name: "typed_value", type: "INT64", repetition_type: "OPTIONAL" };
+    case "DOUBLE":
+      return { name: "typed_value", type: "DOUBLE", repetition_type: "OPTIONAL" };
+    case "FLOAT":
+      return { name: "typed_value", type: "FLOAT", repetition_type: "OPTIONAL" };
+    case "BOOLEAN":
+      return { name: "typed_value", type: "BOOLEAN", repetition_type: "OPTIONAL" };
+    case "TIMESTAMP":
+      return { name: "typed_value", type: "INT64", converted_type: "TIMESTAMP_MICROS", repetition_type: "OPTIONAL" };
+    default:
+      throw new Error(`unsupported shredded field type: ${type}`);
+  }
+}
+function basicTypeToSchemaElement(name, type, nullable) {
+  const repetition_type = nullable === false ? "REQUIRED" : "OPTIONAL";
+  if (type === "STRING") {
+    return { name, type: "BYTE_ARRAY", converted_type: "UTF8", repetition_type };
+  }
+  if (type === "JSON") {
+    return { name, type: "BYTE_ARRAY", converted_type: "JSON", repetition_type };
+  }
+  if (type === "TIMESTAMP") {
+    return { name, type: "INT64", converted_type: "TIMESTAMP_MILLIS", repetition_type };
+  }
+  if (type === "UUID") {
+    return { name, type: "FIXED_LEN_BYTE_ARRAY", type_length: 16, logical_type: { type: "UUID" }, repetition_type };
+  }
+  if (type === "FLOAT16") {
+    return { name, type: "FIXED_LEN_BYTE_ARRAY", type_length: 2, logical_type: { type: "FLOAT16" }, repetition_type };
+  }
+  if (type === "GEOMETRY") {
+    return { name, type: "BYTE_ARRAY", logical_type: { type: "GEOMETRY" }, repetition_type };
+  }
+  if (type === "GEOGRAPHY") {
+    return { name, type: "BYTE_ARRAY", logical_type: { type: "GEOGRAPHY" }, repetition_type };
+  }
+  return { name, type, repetition_type };
+}
+function autoSchemaElement(name, values) {
+  let type;
+  let repetition_type = "REQUIRED";
+  let converted_type;
+  if (values instanceof Int32Array) return { name, type: "INT32", repetition_type };
+  if (values instanceof BigInt64Array) return { name, type: "INT64", repetition_type };
+  if (values instanceof Float32Array) return { name, type: "FLOAT", repetition_type };
+  if (values instanceof Float64Array) return { name, type: "DOUBLE", repetition_type };
+  for (const value of values) {
+    if (value === null || value === void 0) {
+      repetition_type = "OPTIONAL";
+    } else {
+      let valueType;
+      let valueConvertedType;
+      if (typeof value === "boolean") valueType = "BOOLEAN";
+      else if (typeof value === "bigint") valueType = "INT64";
+      else if (Number.isInteger(value)) valueType = "INT32";
+      else if (typeof value === "number") valueType = "DOUBLE";
+      else if (value instanceof Uint8Array) valueType = "BYTE_ARRAY";
+      else if (typeof value === "string") {
+        valueType = "BYTE_ARRAY";
+        valueConvertedType = "UTF8";
+      } else if (value instanceof Date) {
+        valueType = "INT64";
+        valueConvertedType = "TIMESTAMP_MILLIS";
+      } else if (typeof value === "object") {
+        valueType = "BYTE_ARRAY";
+        valueConvertedType = "JSON";
+      } else throw new Error(`cannot determine parquet type for: ${value}`);
+      if (type === void 0) {
+        type = valueType;
+        converted_type = valueConvertedType;
+      } else if (type === "INT32" && valueType === "DOUBLE") {
+        type = "DOUBLE";
+      } else if (type === "DOUBLE" && valueType === "INT32") {
+        continue;
+      } else if (type !== valueType || converted_type !== valueConvertedType) {
+        throw new Error(`parquet cannot write mixed types: ${converted_type ?? type} and ${valueConvertedType ?? valueType}`);
+      }
+    }
+  }
+  if (!type) {
+    type = "BYTE_ARRAY";
+    repetition_type = "OPTIONAL";
+  }
+  return { name, type, repetition_type, converted_type };
+}
+function getMaxRepetitionLevel(schemaPath) {
+  let maxLevel = 0;
+  for (const element of schemaPath) {
+    if (element.repetition_type === "REPEATED") {
+      maxLevel++;
+    }
+  }
+  return maxLevel;
+}
+function schemaPathResolver(schema2) {
+  const root = parquetSchema({ schema: schema2 });
+  const childrenByName = /* @__PURE__ */ new Map();
+  return (path2) => {
+    let tree = root;
+    const schemaPath = [tree];
+    for (const part of path2) {
+      let children = childrenByName.get(tree);
+      if (!children) {
+        children = /* @__PURE__ */ new Map();
+        for (const child2 of tree.children) {
+          if (!children.has(child2.element.name)) children.set(child2.element.name, child2);
+        }
+        childrenByName.set(tree, children);
+      }
+      const child = children.get(part);
+      if (!child) throw new Error(`parquet schema element not found: ${path2}`);
+      schemaPath.push(child);
+      tree = child;
+    }
+    return schemaPath;
+  };
+}
+var init_schema2 = __esm({
+  "node_modules/hyparquet-writer/src/schema.js"() {
+    init_node();
+    init_variant();
+  }
+});
+
+// node_modules/hyparquet-writer/src/splitstream.js
+function writeByteStreamSplit(writer, values, type, typeLength) {
+  const count = values.length;
+  let bytes;
+  let width;
+  if (type === "FLOAT") {
+    const typed = values instanceof Float32Array ? values : new Float32Array(numberArray(values));
+    bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
+    width = 4;
+  } else if (type === "DOUBLE") {
+    const typed = values instanceof Float64Array ? values : new Float64Array(numberArray(values));
+    bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
+    width = 8;
+  } else if (type === "INT32") {
+    const typed = values instanceof Int32Array ? values : new Int32Array(numberArray(values));
+    bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
+    width = 4;
+  } else if (type === "INT64") {
+    const typed = bigIntArray(values);
+    bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
+    width = 8;
+  } else if (type === "FIXED_LEN_BYTE_ARRAY") {
+    if (!typeLength) throw new Error("parquet byte_stream_split missing type_length");
+    width = typeLength;
+    bytes = new Uint8Array(count * width);
+    for (let i = 0; i < count; i++) {
+      bytes.set(values[i], i * width);
+    }
+  } else {
+    throw new Error(`parquet byte_stream_split unsupported type: ${type}`);
+  }
+  for (let b = 0; b < width; b++) {
+    for (let i = 0; i < count; i++) {
+      writer.appendUint8(bytes[i * width + b]);
+    }
+  }
+}
+function numberArray(values) {
+  if (Array.isArray(values) && values.every((v) => typeof v === "number")) {
+    return values;
+  }
+  throw new Error("Expected number array for BYTE_STREAM_SPLIT encoding");
+}
+function bigIntArray(values) {
+  if (values instanceof BigInt64Array) return values;
+  if (Array.isArray(values) && values.every((v) => typeof v === "bigint")) {
+    return new BigInt64Array(values);
+  }
+  throw new Error("Expected bigint array for BYTE_STREAM_SPLIT encoding");
+}
+var init_splitstream = __esm({
+  "node_modules/hyparquet-writer/src/splitstream.js"() {
+  }
+});
+
+// node_modules/hyparquet-writer/src/datapage.js
+function writeDataPageV2({ writer, column, encoding, pageData }) {
+  const { columnName, element, codec, compressors } = column;
+  const { type, type_length, repetition_type } = element;
+  if (!type) throw new Error(`column ${columnName} cannot determine type`);
+  if (repetition_type === "REPEATED") throw new Error(`column ${columnName} repeated types not supported`);
+  const levelWriter = new ByteWriter();
+  const {
+    definition_levels_byte_length,
+    repetition_levels_byte_length,
+    num_nulls,
+    num_values,
+    num_rows
+  } = writeLevels(levelWriter, column, pageData);
+  const nonnull = num_nulls ? pageData.values.filter((v) => v !== null && v !== void 0) : pageData.values;
+  const page = new ByteWriter();
+  if (encoding === "PLAIN") {
+    writePlain(page, nonnull, type, type_length);
+  } else if (encoding === "RLE") {
+    if (type !== "BOOLEAN") throw new Error("RLE encoding only supported for BOOLEAN type");
+    const rleData = new ByteWriter();
+    writeRleBitPackedHybrid(rleData, nonnull, 1);
+    page.appendUint32(rleData.offset);
+    page.appendBytes(rleData.getBytes());
+  } else if (encoding === "PLAIN_DICTIONARY" || encoding === "RLE_DICTIONARY") {
+    let maxValue = 0;
+    for (const v of nonnull) if (v > maxValue) maxValue = v;
+    const bitWidth2 = Math.ceil(Math.log2(maxValue + 1));
+    page.appendUint8(bitWidth2);
+    writeRleBitPackedHybrid(page, nonnull, bitWidth2);
+  } else if (encoding === "DELTA_BINARY_PACKED") {
+    if (type !== "INT32" && type !== "INT64") {
+      throw new Error("DELTA_BINARY_PACKED encoding only supported for INT32 and INT64 types");
+    }
+    deltaBinaryPack(page, nonnull, type);
+  } else if (encoding === "DELTA_LENGTH_BYTE_ARRAY") {
+    if (type !== "BYTE_ARRAY") {
+      throw new Error("DELTA_LENGTH_BYTE_ARRAY encoding only supported for BYTE_ARRAY type");
+    }
+    deltaLengthByteArray(page, nonnull);
+  } else if (encoding === "DELTA_BYTE_ARRAY") {
+    if (type !== "BYTE_ARRAY") {
+      throw new Error("DELTA_BYTE_ARRAY encoding only supported for BYTE_ARRAY type");
+    }
+    deltaByteArray(page, nonnull);
+  } else if (encoding === "BYTE_STREAM_SPLIT") {
+    writeByteStreamSplit(page, nonnull, type, type_length);
+  } else if (encoding === "ALP") {
+    if (type !== "FLOAT" && type !== "DOUBLE") {
+      throw new Error("ALP encoding only supported for FLOAT and DOUBLE types");
+    }
+    writeALP(page, nonnull, type);
+  } else {
+    throw new Error(`parquet unsupported encoding: ${encoding}`);
+  }
+  const pageBytes = page.getBytes();
+  const compressedBytes = compressors[codec]?.(pageBytes) ?? pageBytes;
+  const headerStart = writer.offset;
+  writePageHeader(writer, {
+    type: "DATA_PAGE_V2",
+    uncompressed_page_size: levelWriter.offset + page.offset,
+    compressed_page_size: levelWriter.offset + compressedBytes.length,
+    data_page_header_v2: {
+      num_values,
+      num_nulls,
+      num_rows,
+      encoding,
+      definition_levels_byte_length,
+      repetition_levels_byte_length,
+      is_compressed: !!codec
+      // is there benefit to page statistics here?
+    }
+  });
+  const headerSize = writer.offset - headerStart;
+  writer.appendBytes(levelWriter.getBytes());
+  writer.appendBytes(compressedBytes);
+  return headerSize + levelWriter.offset + page.offset;
+}
+function writePageHeader(writer, header) {
+  const compact = {
+    field_1: PageTypes.indexOf(header.type),
+    field_2: header.uncompressed_page_size,
+    field_3: header.compressed_page_size,
+    field_4: header.crc,
+    field_5: header.data_page_header && {
+      field_1: header.data_page_header.num_values,
+      field_2: Encodings.indexOf(header.data_page_header.encoding),
+      field_3: Encodings.indexOf(header.data_page_header.definition_level_encoding),
+      field_4: Encodings.indexOf(header.data_page_header.repetition_level_encoding)
+      // field_5: header.data_page_header.statistics,
+    },
+    field_7: header.dictionary_page_header && {
+      field_1: header.dictionary_page_header.num_values,
+      field_2: Encodings.indexOf(header.dictionary_page_header.encoding)
+    },
+    field_8: header.data_page_header_v2 && {
+      field_1: header.data_page_header_v2.num_values,
+      field_2: header.data_page_header_v2.num_nulls,
+      field_3: header.data_page_header_v2.num_rows,
+      field_4: Encodings.indexOf(header.data_page_header_v2.encoding),
+      field_5: header.data_page_header_v2.definition_levels_byte_length,
+      field_6: header.data_page_header_v2.repetition_levels_byte_length,
+      field_7: header.data_page_header_v2.is_compressed ? void 0 : false
+      // default true
+    }
+  };
+  serializeTCompactProtocol(writer, compact);
+}
+function writeLevels(writer, column, dataPage) {
+  const { schemaPath } = column;
+  const { values, definitionLevels, repetitionLevels, maxDefinitionLevel } = dataPage;
+  const num_values = definitionLevels.length || values.length;
+  let num_nulls = 0;
+  let num_rows = 0;
+  if (repetitionLevels.length) {
+    for (let i = 0; i < repetitionLevels.length; i++) {
+      if (repetitionLevels[i] === 0) num_rows++;
+    }
+  } else {
+    num_rows = values.length;
+  }
+  if (definitionLevels.length) {
+    for (let i = 0; i < definitionLevels.length; i++) {
+      if (definitionLevels[i] < maxDefinitionLevel) num_nulls++;
+    }
+  }
+  const maxRepetitionLevel = getMaxRepetitionLevel(schemaPath);
+  let repetition_levels_byte_length = 0;
+  if (maxRepetitionLevel) {
+    const bitWidth2 = Math.ceil(Math.log2(maxRepetitionLevel + 1));
+    repetition_levels_byte_length = writeRleBitPackedHybrid(writer, repetitionLevels, bitWidth2);
+  }
+  let definition_levels_byte_length = 0;
+  if (maxDefinitionLevel) {
+    const bitWidth2 = Math.ceil(Math.log2(maxDefinitionLevel + 1));
+    definition_levels_byte_length = writeRleBitPackedHybrid(writer, definitionLevels, bitWidth2);
+  }
+  return { definition_levels_byte_length, repetition_levels_byte_length, num_values, num_nulls, num_rows };
+}
+var init_datapage = __esm({
+  "node_modules/hyparquet-writer/src/datapage.js"() {
+    init_constants();
+    init_alp();
+    init_bytewriter();
+    init_delta();
+    init_encoding();
+    init_plain();
+    init_schema2();
+    init_splitstream();
+    init_thrift();
+  }
+});
+
+// node_modules/hyparquet-writer/src/dictionary.js
+function estimateValueSize(value, type, type_length) {
+  if (value === null || value === void 0) return 0;
+  if (type === "BOOLEAN") return 0.125;
+  if (type === "INT32" || type === "FLOAT") return 4;
+  if (type === "INT64" || type === "DOUBLE") return 8;
+  if (type === "INT96") return 12;
+  if (type === "FIXED_LEN_BYTE_ARRAY") return type_length ?? 0;
+  if (type === "BYTE_ARRAY") {
+    if (value instanceof Uint8Array) return value.byteLength;
+    if (typeof value === "string") return value.length;
+  }
+  return 0;
+}
+function hashBytes(bytes) {
+  let h = 2166136261;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+function useDictionary(values, type, type_length, encoding, dictionarySize, required) {
+  if (encoding && encoding !== "RLE_DICTIONARY") return {};
+  if (type === "BOOLEAN") return {};
+  const forced = encoding === "RLE_DICTIONARY";
+  const byteArrayPrefixSize = type === "BYTE_ARRAY" ? 4 : 0;
+  if (!forced) {
+    const sampleSize = Math.min(values.length, 1e3);
+    const sampleSizes = /* @__PURE__ */ new Map();
+    const sampleHashes = /* @__PURE__ */ new Map();
+    let sampleDictionarySize = 0;
+    let sampleTotalSize = 0;
+    for (let i = 0; i < sampleSize; i++) {
+      const sampleIndex = sampleSize === 1 ? 0 : Math.floor(i * (values.length - 1) / (sampleSize - 1));
+      const value = values[sampleIndex];
+      let key = value;
+      if (value instanceof Uint8Array) {
+        key = sampleHashes.get(value);
+        if (key === void 0) {
+          key = hashBytes(value);
+          sampleHashes.set(value, key);
+        }
+      }
+      let valueSize = sampleSizes.get(key);
+      if (valueSize === void 0) {
+        valueSize = estimateValueSize(value, type, type_length) + (value === null || value === void 0 ? 0 : byteArrayPrefixSize);
+        sampleSizes.set(key, valueSize);
+        sampleDictionarySize += valueSize;
+      }
+      sampleTotalSize += valueSize;
+    }
+    if (!sampleTotalSize || sampleDictionarySize / sampleTotalSize > sampleRejectionRatio) return {};
+  }
+  const dictionary2 = [];
+  const indexes = new Array(values.length);
+  const valueIndex = /* @__PURE__ */ new Map();
+  const valueSizes = [];
+  const hashBuckets = /* @__PURE__ */ new Map();
+  let dictSize = 0;
+  let physicalDictSize = 0;
+  let totalSize = 0;
+  let nonNullCount = 0;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (value === null || value === void 0) {
+      if (required) throw new Error("parquet required value is undefined");
+      continue;
+    }
+    nonNullCount++;
+    let index;
+    if (value instanceof Uint8Array) {
+      totalSize += value.byteLength;
+      index = valueIndex.get(value);
+      if (index !== void 0) {
+        indexes[i] = index;
+        continue;
+      }
+      const hash = hashBytes(value);
+      const bucket = hashBuckets.get(hash);
+      if (bucket) {
+        for (const j of bucket) {
+          if (bytesEqual(dictionary2[j], value)) {
+            index = j;
+            break;
+          }
+        }
+      }
+      if (index === void 0) {
+        dictSize += value.byteLength;
+        if (!forced && dictionarySize) {
+          physicalDictSize += value.byteLength;
+          if (physicalDictSize > dictionarySize) return {};
+        }
+        index = dictionary2.length;
+        dictionary2.push(value);
+        if (bucket) bucket.push(index);
+        else hashBuckets.set(hash, [index]);
+      }
+      valueIndex.set(value, index);
+    } else {
+      index = valueIndex.get(value);
+      const valueSize = index === void 0 ? estimateValueSize(value, type, type_length) : valueSizes[index];
+      totalSize += valueSize;
+      if (index === void 0) {
+        dictSize += valueSize;
+        if (!forced && dictionarySize) {
+          physicalDictSize += typeof value === "string" ? textEncoder2.encode(value).byteLength : valueSize;
+          if (physicalDictSize > dictionarySize) return {};
+        }
+        index = dictionary2.length;
+        dictionary2.push(value);
+        valueSizes[index] = valueSize;
+        valueIndex.set(value, index);
+      }
+    }
+    indexes[i] = index;
+  }
+  const bitWidth2 = Math.ceil(Math.log2(dictionary2.length));
+  const indexSize = Math.ceil(nonNullCount * bitWidth2 / 8);
+  const plainSize = totalSize + nonNullCount * byteArrayPrefixSize;
+  const dictionaryValueSize = dictSize + dictionary2.length * byteArrayPrefixSize;
+  if (!forced && 2 * (dictionaryValueSize + indexSize) > plainSize) return {};
+  return { dictionary: dictionary2, indexes };
+}
+function writeDictionaryPage(writer, column, dictionary2) {
+  const { element, codec, compressors } = column;
+  const { type, type_length } = element;
+  if (!type) throw new Error(`column ${column.columnName} cannot determine type`);
+  const dictionaryPage = new ByteWriter();
+  writePlain(dictionaryPage, dictionary2, type, type_length);
+  const dictionaryBytes = dictionaryPage.getBytes();
+  const compressedBytes = compressors[codec]?.(dictionaryBytes) ?? dictionaryBytes;
+  const headerStart = writer.offset;
+  writePageHeader(writer, {
+    type: "DICTIONARY_PAGE",
+    uncompressed_page_size: dictionaryBytes.byteLength,
+    compressed_page_size: compressedBytes.byteLength,
+    dictionary_page_header: {
+      num_values: dictionary2.length,
+      encoding: "PLAIN"
+    }
+  });
+  const headerSize = writer.offset - headerStart;
+  writer.appendBytes(compressedBytes);
+  return headerSize + dictionaryBytes.byteLength;
+}
+var textEncoder2, sampleRejectionRatio;
+var init_dictionary = __esm({
+  "node_modules/hyparquet-writer/src/dictionary.js"() {
+    init_bytewriter();
+    init_datapage();
+    init_plain();
+    textEncoder2 = new TextEncoder();
+    sampleRejectionRatio = 0.9;
+  }
+});
+
+// node_modules/hyparquet-writer/src/geospatial.js
+function geospatialStatistics(values) {
+  const typeCodes = /* @__PURE__ */ new Set();
+  let partial;
+  for (const value of values) {
+    if (value === null || value === void 0) continue;
+    if (typeof value !== "object") {
+      throw new Error("geospatial column expects GeoJSON geometries");
+    }
+    partial = extendBoundsFromGeometry(partial, value);
+    typeCodes.add(geometryTypeCodeWithDimension(value));
+  }
+  let bbox;
+  const { xmin, ymin, xmax, ymax } = partial ?? {};
+  if (xmin !== void 0 && ymin !== void 0 && xmax !== void 0 && ymax !== void 0) {
+    bbox = { ...partial, xmin, ymin, xmax, ymax };
+  }
+  if (typeCodes.size || bbox) {
+    return {
+      bbox,
+      // Geospatial type codes of all instances, or an empty list if not known
+      geospatial_types: typeCodes.size ? Array.from(typeCodes).sort((a, b) => a - b) : []
+    };
+  }
+}
+function extendBoundsFromGeometry(bbox, geometry) {
+  if (geometry.type === "GeometryCollection") {
+    for (const child of geometry.geometries || []) {
+      bbox = extendBoundsFromGeometry(bbox, child);
+    }
+    return bbox;
+  }
+  return extendBoundsFromCoordinates(bbox, geometry.coordinates);
+}
+function extendBoundsFromCoordinates(bbox, coordinates) {
+  if (typeof coordinates[0] === "number") {
+    bbox = updateAxis(bbox, "xmin", "xmax", coordinates[0]);
+    bbox = updateAxis(bbox, "ymin", "ymax", coordinates[1]);
+    if (coordinates.length > 2) bbox = updateAxis(bbox, "zmin", "zmax", coordinates[2]);
+    if (coordinates.length > 3) bbox = updateAxis(bbox, "mmin", "mmax", coordinates[3]);
+    return bbox;
+  }
+  for (const child of coordinates) {
+    bbox = extendBoundsFromCoordinates(bbox, child);
+  }
+  return bbox;
+}
+function updateAxis(bbox, minKey, maxKey, value) {
+  if (value === void 0 || !Number.isFinite(value)) return bbox;
+  if (!bbox) bbox = {};
+  const min = bbox[minKey];
+  const max = bbox[maxKey];
+  if (min === void 0 || value < min) bbox[minKey] = value;
+  if (max === void 0 || value > max) bbox[maxKey] = value;
+  return bbox;
+}
+function geometryTypeCodeWithDimension(geometry) {
+  const base = geometryTypeCodes[geometry.type];
+  if (base === void 0) throw new Error(`unknown geometry type: ${geometry.type}`);
+  const dim = inferGeometryDimensions(geometry);
+  if (dim === 2) return base;
+  if (dim === 3) return base + 1e3;
+  if (dim === 4) return base + 3e3;
+  throw new Error(`unsupported geometry dimensions: ${dim}`);
+}
+function inferGeometryDimensions(geometry) {
+  if (geometry.type === "GeometryCollection") {
+    let maxDim = 0;
+    for (const child of geometry.geometries || []) {
+      maxDim = Math.max(maxDim, inferGeometryDimensions(child));
+    }
+    return maxDim || 2;
+  }
+  return inferCoordinateDimensions(geometry.coordinates);
+}
+function inferCoordinateDimensions(value) {
+  if (!value.length) return 2;
+  if (typeof value[0] === "number") return value.length;
+  let maxDim = 0;
+  for (const item of value) {
+    maxDim = Math.max(maxDim, inferCoordinateDimensions(item));
+  }
+  return maxDim || 2;
+}
+var geometryTypeCodes;
+var init_geospatial = __esm({
+  "node_modules/hyparquet-writer/src/geospatial.js"() {
+    geometryTypeCodes = {
+      Point: 1,
+      LineString: 2,
+      Polygon: 3,
+      MultiPoint: 4,
+      MultiLineString: 5,
+      MultiPolygon: 6,
+      GeometryCollection: 7
+    };
+  }
+});
+
+// node_modules/hyparquet-writer/src/wkb.js
+function geojsonToWkb(geometry) {
+  const writer = new ByteWriter();
+  writeGeometry(writer, geometry);
+  return writer.getBytes();
+}
+function writeGeometry(writer, geometry) {
+  if (typeof geometry !== "object") {
+    throw new Error("geometry values must be GeoJSON geometries");
+  }
+  const typeCode = geometryTypeCode(geometry.type);
+  const dim = inferGeometryDimensions2(geometry);
+  let flag = 0;
+  if (dim === 3) flag = 1;
+  else if (dim === 4) flag = 3;
+  else if (dim > 4) throw new Error(`unsupported geometry dimensions: ${dim}`);
+  writer.appendUint8(1);
+  writer.appendUint32(typeCode + flag * 1e3);
+  if (geometry.type === "Point") {
+    writePosition(writer, geometry.coordinates, dim);
+  } else if (geometry.type === "LineString") {
+    writeLine(writer, geometry.coordinates, dim);
+  } else if (geometry.type === "Polygon") {
+    writer.appendUint32(geometry.coordinates.length);
+    for (const ring of geometry.coordinates) {
+      writeLine(writer, ring, dim);
+    }
+  } else if (geometry.type === "MultiPoint") {
+    writer.appendUint32(geometry.coordinates.length);
+    for (const coordinates of geometry.coordinates) {
+      writeGeometry(writer, { type: "Point", coordinates });
+    }
+  } else if (geometry.type === "MultiLineString") {
+    writer.appendUint32(geometry.coordinates.length);
+    for (const coordinates of geometry.coordinates) {
+      writeGeometry(writer, { type: "LineString", coordinates });
+    }
+  } else if (geometry.type === "MultiPolygon") {
+    writer.appendUint32(geometry.coordinates.length);
+    for (const coordinates of geometry.coordinates) {
+      writeGeometry(writer, { type: "Polygon", coordinates });
+    }
+  } else if (geometry.type === "GeometryCollection") {
+    writer.appendUint32(geometry.geometries.length);
+    for (const child of geometry.geometries) {
+      writeGeometry(writer, child);
+    }
+  } else {
+    throw new Error("unsupported geometry type");
+  }
+}
+function writePosition(writer, position, dim) {
+  if (position.length < dim) {
+    throw new Error("geometry position dimensions mismatch");
+  }
+  for (let i = 0; i < dim; i++) {
+    writer.appendFloat64(position[i]);
+  }
+}
+function writeLine(writer, coordinates, dim) {
+  writer.appendUint32(coordinates.length);
+  for (const position of coordinates) {
+    writePosition(writer, position, dim);
+  }
+}
+function geometryTypeCode(type) {
+  if (type === "Point") return 1;
+  if (type === "LineString") return 2;
+  if (type === "Polygon") return 3;
+  if (type === "MultiPoint") return 4;
+  if (type === "MultiLineString") return 5;
+  if (type === "MultiPolygon") return 6;
+  if (type === "GeometryCollection") return 7;
+  throw new Error(`unknown geometry type: ${type}`);
+}
+function inferGeometryDimensions2(geometry) {
+  if (geometry.type === "GeometryCollection") {
+    let maxDim = 0;
+    for (const child of geometry.geometries) {
+      maxDim = Math.max(maxDim, inferGeometryDimensions2(child));
+    }
+    return maxDim || 2;
+  }
+  return inferCoordinateDimensions2(geometry.coordinates);
+}
+function inferCoordinateDimensions2(value) {
+  if (!Array.isArray(value)) return 2;
+  if (!value.length) return 2;
+  if (typeof value[0] === "number") return value.length;
+  let maxDim = 0;
+  for (const item of value) {
+    maxDim = Math.max(maxDim, inferCoordinateDimensions2(item));
+  }
+  return maxDim || 2;
+}
+var init_wkb = __esm({
+  "node_modules/hyparquet-writer/src/wkb.js"() {
+    init_bytewriter();
+  }
+});
+
+// node_modules/hyparquet-writer/src/unconvert.js
+function mapConverted(values, convert) {
+  const cache = /* @__PURE__ */ new Map();
+  return Array.from(values, (value) => {
+    if (cache.has(value)) return cache.get(value);
+    const result = convert(value);
+    cache.set(value, result);
+    return result;
+  });
+}
+function unconvert(element, values) {
+  const { type, converted_type: ctype, logical_type: ltype } = element;
+  if (ctype === "DECIMAL") {
+    const factor = 10 ** (element.scale || 0);
+    return Array.from(values, (v) => {
+      if (v === null || v === void 0) return v;
+      if (typeof v === "bigint") return unconvertDecimal(element, v);
+      if (typeof v !== "number") throw new Error("DECIMAL must be a number or bigint");
+      return unconvertDecimal(element, BigInt(Math.round(v * factor)));
+    });
+  }
+  if (ctype === "DATE") {
+    return Array.from(values).map((v) => {
+      if (v instanceof Date) return Math.floor(v.getTime() / dayMillis);
+      return v;
+    });
+  }
+  if (ctype === "TIMESTAMP_MILLIS") {
+    return Array.from(values).map((v) => {
+      if (v === null || v === void 0) return v;
+      if (v instanceof Date) return BigInt(v.getTime());
+      return BigInt(v);
+    });
+  }
+  if (ctype === "TIMESTAMP_MICROS") {
+    return Array.from(values).map((v) => {
+      if (v === null || v === void 0) return v;
+      if (v instanceof Date) return BigInt(v.getTime() * 1e3);
+      return BigInt(v);
+    });
+  }
+  if (ctype === "JSON") {
+    if (!Array.isArray(values)) throw new Error("JSON must be an array");
+    const encoder2 = new TextEncoder();
+    return mapConverted(
+      values,
+      (v) => v === null || v === void 0 ? v : encoder2.encode(JSON.stringify(toJson(v)))
+    );
+  }
+  if (ctype === "UTF8") {
+    if (!Array.isArray(values)) throw new Error("strings must be an array");
+    const encoder2 = new TextEncoder();
+    return values.map((v) => typeof v === "string" ? encoder2.encode(v) : v);
+  }
+  if (ctype === "UINT_32" || ltype?.type === "INTEGER" && ltype.bitWidth === 32 && !ltype.isSigned) {
+    if (values instanceof Uint32Array) return values;
+    if (values instanceof Int32Array) return new Uint32Array(values.buffer, values.byteOffset, values.length);
+    return Array.from(values).map((v) => {
+      if (v === null || v === void 0) return v;
+      if (!Number.isSafeInteger(v)) throw new Error("expected integer value, got " + v);
+      if (v < 0 || v > 4294967295) throw new Error("expected uint32 value, got " + v);
+      if (v > 2147483647) return v - 4294967296;
+      return v;
+    });
+  }
+  if (ltype?.type === "FLOAT16") {
+    if (type !== "FIXED_LEN_BYTE_ARRAY") throw new Error("FLOAT16 must be FIXED_LEN_BYTE_ARRAY type");
+    if (element.type_length !== 2) throw new Error("FLOAT16 expected type_length to be 2 bytes");
+    return Array.from(values).map(unconvertFloat16);
+  }
+  if (ltype?.type === "UUID") {
+    if (!Array.isArray(values)) throw new Error("UUID must be an array");
+    if (type !== "FIXED_LEN_BYTE_ARRAY") throw new Error("UUID must be FIXED_LEN_BYTE_ARRAY type");
+    if (element.type_length !== 16) throw new Error("UUID expected type_length to be 16 bytes");
+    return values.map(unconvertUuid);
+  }
+  if (ltype?.type === "TIMESTAMP") {
+    return Array.from(values).map((v) => {
+      if (v === null || v === void 0) return v;
+      if (v instanceof Date) {
+        const millis = BigInt(v.getTime());
+        if (ltype.unit === "NANOS") return millis * 1000000n;
+        if (ltype.unit === "MICROS") return millis * 1000n;
+        return millis;
+      }
+      return BigInt(v);
+    });
+  }
+  if (ltype?.type === "GEOMETRY" || ltype?.type === "GEOGRAPHY") {
+    if (!Array.isArray(values)) throw new Error("geometry must be an array");
+    return mapConverted(values, (v) => {
+      if (v === null || v === void 0) return v;
+      return geojsonToWkb(v);
+    });
+  }
+  return values;
+}
+function unconvertUuid(value) {
+  if (value === void 0 || value === null) return;
+  if (value instanceof Uint8Array) return value;
+  if (typeof value === "string") {
+    const uuidRegex = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+    if (!uuidRegex.test(value)) {
+      throw new Error("UUID must be a valid UUID string");
+    }
+    value = value.replace(/-/g, "").toLowerCase();
+    const bytes = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) {
+      bytes[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
+    }
+    return bytes;
+  }
+  throw new Error("UUID must be a string or Uint8Array");
+}
+function truncateStatistic(bytes, element, isMax, length) {
+  if (bytes.length <= length || !isTruncatable(element)) return bytes;
+  const truncated = isUtf8(element) ? truncateUtf8(bytes, isMax, length) : truncateBytes(bytes, isMax, length);
+  return truncated ?? bytes;
+}
+function isTruncatable({ type, converted_type, logical_type }) {
+  if (type !== "BYTE_ARRAY") return false;
+  if (converted_type === "DECIMAL" || converted_type === "JSON" || converted_type === "BSON") return false;
+  return logical_type?.type !== "JSON" && logical_type?.type !== "BSON";
+}
+function isUtf8({ converted_type, logical_type }) {
+  return converted_type === "UTF8" || converted_type === "ENUM" || logical_type?.type === "STRING" || logical_type?.type === "ENUM";
+}
+function truncateBytes(bytes, isMax, length) {
+  const prefix = new Uint8Array(bytes.subarray(0, length));
+  if (!isMax) return prefix;
+  let i = prefix.length - 1;
+  while (i >= 0 && prefix[i] === 255) i--;
+  if (i < 0) return void 0;
+  const rounded = prefix.slice(0, i + 1);
+  rounded[i] += 1;
+  return rounded;
+}
+function truncateUtf8(bytes, isMax, length) {
+  let end = length;
+  while (end > 0 && (bytes[end] & 192) === 128) end--;
+  if (!isMax) return new Uint8Array(bytes.subarray(0, end));
+  let text;
+  try {
+    text = utf8Decoder.decode(bytes.subarray(0, end));
+  } catch {
+    return truncateBytes(bytes, isMax, length);
+  }
+  const codePoints = Array.from(text, (c) => c.codePointAt(0) ?? 0);
+  const encoder2 = new TextEncoder();
+  for (let i = codePoints.length - 1; i >= 0; i--) {
+    end--;
+    while (end > 0 && (bytes[end] & 192) === 128) end--;
+    const code = codePoints[i];
+    if (code === 1114111) continue;
+    const next = code === 55295 ? 57344 : code + 1;
+    const suffix = encoder2.encode(String.fromCodePoint(next));
+    if (end + suffix.length > length) continue;
+    const rounded = new Uint8Array(end + suffix.length);
+    rounded.set(bytes.subarray(0, end));
+    rounded.set(suffix, end);
+    return rounded;
+  }
+}
+function minMaxIsExact(value, element, isMax, length) {
+  if (value === void 0 || value === null) return void 0;
+  if (!isTruncatable(element)) return void 0;
+  const bytes = value instanceof Uint8Array ? value : new TextEncoder().encode(value.toString());
+  return truncateStatistic(bytes, element, isMax, length) === bytes ? void 0 : false;
+}
+function unconvertMinMax(value, element, isMax, truncateLength = STATS_TRUNCATE_LENGTH) {
+  if (value === void 0 || value === null) return void 0;
+  const { type, converted_type } = element;
+  if (type === "BOOLEAN") return new Uint8Array([value ? 1 : 0]);
+  if (element.logical_type?.type === "UUID" && (typeof value === "string" || value instanceof Uint8Array)) {
+    return unconvertUuid(value);
+  }
+  if (converted_type === "DECIMAL") {
+    if (typeof value !== "number" && typeof value !== "bigint") {
+      throw new Error("DECIMAL must be a number or bigint");
+    }
+    const factor = 10 ** (element.scale || 0);
+    const scaled = typeof value === "bigint" ? value : BigInt(Math.round(value * factor));
+    const out = unconvertDecimal(element, scaled);
+    if (out instanceof Uint8Array) return out;
+    if (typeof out === "number") {
+      const buffer = new ArrayBuffer(4);
+      new DataView(buffer).setInt32(0, out, true);
+      return new Uint8Array(buffer);
+    }
+    if (typeof out === "bigint") {
+      const buffer = new ArrayBuffer(8);
+      new DataView(buffer).setBigInt64(0, out, true);
+      return new Uint8Array(buffer);
+    }
+  }
+  if (element.logical_type?.type === "FLOAT16" && typeof value === "number") {
+    return unconvertFloat16(value);
+  }
+  if (type === "BYTE_ARRAY" || type === "FIXED_LEN_BYTE_ARRAY") {
+    const bytes = value instanceof Uint8Array ? value : new TextEncoder().encode(value.toString());
+    return truncateStatistic(bytes, element, isMax, truncateLength);
+  }
+  if (type === "FLOAT" && typeof value === "number") {
+    const buffer = new ArrayBuffer(4);
+    new DataView(buffer).setFloat32(0, value, true);
+    return new Uint8Array(buffer);
+  }
+  if (type === "DOUBLE" && typeof value === "number") {
+    const buffer = new ArrayBuffer(8);
+    new DataView(buffer).setFloat64(0, value, true);
+    return new Uint8Array(buffer);
+  }
+  if (type === "INT32" && typeof value === "number") {
+    const buffer = new ArrayBuffer(4);
+    new DataView(buffer).setInt32(0, value, true);
+    return new Uint8Array(buffer);
+  }
+  if (type === "INT64" && (typeof value === "bigint" || typeof value === "number" && Number.isInteger(value))) {
+    const buffer = new ArrayBuffer(8);
+    new DataView(buffer).setBigInt64(0, BigInt(value), true);
+    return new Uint8Array(buffer);
+  }
+  if (type === "INT32" && converted_type === "DATE" && value instanceof Date) {
+    const buffer = new ArrayBuffer(4);
+    new DataView(buffer).setInt32(0, Math.floor(value.getTime() / dayMillis), true);
+    return new Uint8Array(buffer);
+  }
+  if (type === "INT64" && converted_type === "TIMESTAMP_MILLIS" && value instanceof Date) {
+    const buffer = new ArrayBuffer(8);
+    new DataView(buffer).setBigInt64(0, BigInt(value.getTime()), true);
+    return new Uint8Array(buffer);
+  }
+  if (type === "INT64" && converted_type === "TIMESTAMP_MICROS" && value instanceof Date) {
+    const buffer = new ArrayBuffer(8);
+    new DataView(buffer).setBigInt64(0, BigInt(value.getTime() * 1e3), true);
+    return new Uint8Array(buffer);
+  }
+  if (type === "INT64" && element.logical_type?.type === "TIMESTAMP" && value instanceof Date) {
+    const millis = BigInt(value.getTime());
+    const { unit } = element.logical_type;
+    let bigintValue = millis;
+    if (unit === "NANOS") bigintValue = millis * 1000000n;
+    else if (unit === "MICROS") bigintValue = millis * 1000n;
+    const buffer = new ArrayBuffer(8);
+    new DataView(buffer).setBigInt64(0, bigintValue, true);
+    return new Uint8Array(buffer);
+  }
+  throw new Error(`unsupported type for statistics: ${type} with value ${value}`);
+}
+function unconvertStatistics(stats, element, truncateLength = STATS_TRUNCATE_LENGTH) {
+  return {
+    field_1: unconvertMinMax(stats.max, element, true, truncateLength),
+    field_2: unconvertMinMax(stats.min, element, false, truncateLength),
+    field_3: stats.null_count,
+    field_4: stats.distinct_count,
+    field_5: unconvertMinMax(stats.max_value, element, true, truncateLength),
+    field_6: unconvertMinMax(stats.min_value, element, false, truncateLength),
+    field_7: stats.is_max_value_exact ?? minMaxIsExact(stats.max_value ?? stats.max, element, true, truncateLength),
+    field_8: stats.is_min_value_exact ?? minMaxIsExact(stats.min_value ?? stats.min, element, false, truncateLength),
+    field_9: stats.nan_count
+  };
+}
+function unconvertDecimal({ type, type_length }, value) {
+  if (type === "INT32") return Number(value);
+  if (type === "INT64") return value;
+  if (type === "FIXED_LEN_BYTE_ARRAY" && !type_length) {
+    throw new Error("fixed length byte array type_length is required");
+  }
+  if (!type_length && !value) return new Uint8Array();
+  const bytes = [];
+  while (true) {
+    const byte = Number(value & 0xffn);
+    bytes.unshift(byte);
+    value >>= 8n;
+    if (type_length) {
+      if (bytes.length >= type_length) break;
+    } else {
+      const sign = byte & 128;
+      if (!sign && value === 0n || sign && value === -1n) {
+        break;
+      }
+    }
+  }
+  return new Uint8Array(bytes);
+}
+function unconvertFloat16(value) {
+  if (value === void 0 || value === null) return;
+  if (typeof value !== "number") throw new Error("parquet float16 expected number value");
+  if (Number.isNaN(value)) return new Uint8Array([0, 126]);
+  const sign = value < 0 || Object.is(value, -0) ? 1 : 0;
+  const abs = Math.abs(value);
+  if (!isFinite(abs)) return new Uint8Array([0, sign << 7 | 124]);
+  if (abs === 0) return new Uint8Array([0, sign << 7]);
+  if (abs >= 65520) return new Uint8Array([0, sign << 7 | 124]);
+  let exponent = -14;
+  if (abs >= 2 ** -14) {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, abs);
+    exponent = (view.getUint32(0) >>> 20 & 2047) - 1023;
+  }
+  const scaled = abs / 2 ** (exponent - 10);
+  let significand = Math.floor(scaled);
+  const remainder = scaled - significand;
+  if (remainder > 0.5 || remainder === 0.5 && significand % 2) significand++;
+  const magnitude = abs < 2 ** -14 ? significand : (exponent + 14) * 1024 + significand;
+  const bits16 = sign << 15 | magnitude;
+  return new Uint8Array([bits16 & 255, bits16 >> 8]);
+}
+var dayMillis, STATS_TRUNCATE_LENGTH, utf8Decoder;
+var init_unconvert = __esm({
+  "node_modules/hyparquet-writer/src/unconvert.js"() {
+    init_node();
+    init_wkb();
+    dayMillis = 864e5;
+    STATS_TRUNCATE_LENGTH = 16;
+    utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  }
+});
+
+// node_modules/hyparquet-writer/src/column.js
+function* writeColumnPages({ writer, column, pageData }) {
+  const { columnName, element, schemaPath, stats, pageSize, dictionarySize, encoding: userEncoding } = column;
+  const { type, type_length } = element;
+  if (!type) throw new Error(`column ${columnName} cannot determine type`);
+  const { values, definitionLevels, repetitionLevels, maxDefinitionLevel } = pageData;
+  const offsetStart = writer.offset;
+  let uncompressedSize = 0;
+  const encodings = [];
+  const isGeospatial = element?.logical_type?.type === "GEOMETRY" || element?.logical_type?.type === "GEOGRAPHY";
+  const geospatial_statistics = stats && isGeospatial ? geospatialStatistics(values) : void 0;
+  let bloomFilter;
+  if (column.bloomFilter) {
+    const opts = typeof column.bloomFilter === "object" ? column.bloomFilter : void 0;
+    const builder = new BloomBuilder(element, opts);
+    for (const v of values) builder.insert(v);
+    bloomFilter = builder.finalize();
+  }
+  let dictionary_page_offset;
+  const selectPhysical = element.converted_type !== "UTF8";
+  const dictionaryValues = selectPhysical ? unconvert(element, values) : values;
+  if (type === "INT64") {
+    const unsigned = element.converted_type === "UINT_64" || element.logical_type?.type === "INTEGER" && !element.logical_type.isSigned;
+    const min = unsigned ? 0n : -(2n ** 63n);
+    const max = unsigned ? 2n ** 64n - 1n : 2n ** 63n - 1n;
+    for (const value of dictionaryValues) {
+      if (value !== null && value !== void 0 && (value < min || value > max)) {
+        throw new RangeError(`parquet INT64 value out of range: ${value}`);
+      }
+    }
+  }
+  const statisticsValues = element.converted_type === "JSON" ? dictionaryValues : values;
+  const statistics = stats ? getStatistics(statisticsValues, element) : void 0;
+  const { dictionary: dictionary2, indexes } = useDictionary(
+    dictionaryValues,
+    type,
+    type_length,
+    userEncoding,
+    dictionarySize,
+    maxDefinitionLevel === 0
+  );
+  let encoding;
+  let writeValues;
+  let writeType = type;
+  if (dictionary2 && indexes) {
+    writeValues = indexes;
+    writeType = "INT32";
+    encoding = "RLE_DICTIONARY";
+    dictionary_page_offset = BigInt(writer.offset);
+    const unconverted = selectPhysical ? dictionary2 : unconvert(element, dictionary2);
+    uncompressedSize += writeDictionaryPage(writer, column, unconverted);
+    encodings.push("PLAIN");
+  } else {
+    writeValues = selectPhysical ? dictionaryValues : unconvert(element, values);
+    encoding = userEncoding && userEncoding !== "RLE_DICTIONARY" ? userEncoding : type === "BOOLEAN" && values.length > 16 ? "RLE" : "PLAIN";
+  }
+  encodings.push(encoding);
+  const pageBoundaries = getPageBoundaries(writeValues, writeType, type_length, pageSize, repetitionLevels);
+  const multiplePages = pageBoundaries.length > 1;
+  const columnIndexAlways = column.columnIndex === "always";
+  let columnIndex = column.columnIndex && (multiplePages || columnIndexAlways) ? {
+    null_pages: [],
+    min_values: [],
+    max_values: [],
+    boundary_order: "UNORDERED",
+    null_counts: [],
+    nan_counts: isFloat(element) ? [] : void 0
+  } : void 0;
+  const offsetIndex = column.offsetIndex && (multiplePages || column.offsetIndex === "always" || columnIndexAlways) ? {
+    page_locations: []
+  } : void 0;
+  const data_page_offset = BigInt(writer.offset);
+  let first_row_index = 0n;
+  let prevStart = 0;
+  let prevMinValue;
+  let prevMaxValue;
+  let ascending = true;
+  let descending = true;
+  for (const { start, end } of pageBoundaries) {
+    if (start > 0) yield;
+    const pageOffset = writer.offset;
+    const pageChunk = {
+      values: writeValues.slice(start, end),
+      definitionLevels: definitionLevels.slice(start, end),
+      repetitionLevels: repetitionLevels.slice(start, end),
+      maxDefinitionLevel
+    };
+    uncompressedSize += writeDataPageV2({ writer, column, encoding, pageData: pageChunk });
+    if (columnIndex) {
+      const pageValues = statisticsValues.slice(start, end);
+      const { min_value, max_value, null_count = 0n, nan_count } = getStatistics(pageValues, element);
+      const nullPage = null_count === BigInt(end - start);
+      const minBytes = unconvertMinMax(min_value, element, false, column.statisticsTruncateLength);
+      const maxBytes = unconvertMinMax(max_value, element, true, column.statisticsTruncateLength);
+      if (!nullPage && (!minBytes || !maxBytes)) {
+        columnIndex = void 0;
+      } else {
+        columnIndex.null_pages.push(nullPage);
+        columnIndex.min_values.push(minBytes ?? new Uint8Array());
+        columnIndex.max_values.push(maxBytes ?? new Uint8Array());
+        columnIndex.null_counts?.push(null_count);
+        if (nan_count !== void 0) columnIndex.nan_counts?.push(nan_count);
+        if (prevMinValue !== void 0 && min_value !== void 0) {
+          const order = compareValues(prevMinValue, min_value);
+          if (order > 0) ascending = false;
+          if (order < 0) descending = false;
+        }
+        if (prevMaxValue !== void 0 && max_value !== void 0) {
+          const order = compareValues(prevMaxValue, max_value);
+          if (order > 0) ascending = false;
+          if (order < 0) descending = false;
+        }
+        prevMinValue = min_value;
+        prevMaxValue = max_value;
+      }
+    }
+    if (offsetIndex) {
+      if (repetitionLevels.length) {
+        for (let i = prevStart + 1; i <= start; i++) {
+          if (repetitionLevels[i] === 0) first_row_index++;
+        }
+      } else {
+        first_row_index = BigInt(start);
+      }
+      offsetIndex.page_locations.push({
+        offset: BigInt(pageOffset),
+        compressed_page_size: writer.offset - pageOffset,
+        first_row_index
+      });
+    }
+    prevStart = start;
+  }
+  if (columnIndex) {
+    if (ascending) columnIndex.boundary_order = "ASCENDING";
+    else if (descending) columnIndex.boundary_order = "DESCENDING";
+  }
+  let encoding_stats;
+  if (stats) {
+    encoding_stats = [];
+    if (dictionary_page_offset !== void 0) {
+      encoding_stats.push({ page_type: "DICTIONARY_PAGE", encoding: "PLAIN", count: 1 });
+    }
+    encoding_stats.push({ page_type: "DATA_PAGE_V2", encoding, count: pageBoundaries.length });
+  }
+  return {
+    chunk: {
+      meta_data: {
+        type,
+        encodings,
+        path_in_schema: schemaPath.slice(1).map((s) => s.name),
+        codec: column.codec ?? "UNCOMPRESSED",
+        num_values: BigInt(values.length),
+        total_compressed_size: BigInt(writer.offset - offsetStart),
+        total_uncompressed_size: BigInt(uncompressedSize),
+        data_page_offset,
+        dictionary_page_offset,
+        statistics,
+        encoding_stats,
+        geospatial_statistics
+      },
+      file_offset: BigInt(offsetStart)
+    },
+    columnIndex,
+    offsetIndex,
+    bloomFilter
+  };
+}
+function getPageBoundaries(values, type, type_length, pageSize, repetitionLevels = []) {
+  if (!pageSize || !values.length) {
+    return [{ start: 0, end: values.length }];
+  }
+  const boundaries = [];
+  let start = 0;
+  let accumulatedBytes = 0;
+  for (let i = 0; i < values.length; i++) {
+    const valueSize = estimateValueSize(values[i], type, type_length);
+    accumulatedBytes += valueSize;
+    const rowStart = !repetitionLevels.length || repetitionLevels[i] === 0;
+    if (accumulatedBytes >= pageSize && i > start && rowStart) {
+      boundaries.push({ start, end: i });
+      start = i;
+      accumulatedBytes = valueSize;
+    }
+  }
+  if (start < values.length) {
+    boundaries.push({ start, end: values.length });
+  }
+  return boundaries;
+}
+function getStatistics(values, element) {
+  let min_value = void 0;
+  let max_value = void 0;
+  let null_count = 0n;
+  let nan_count = isFloat(element) ? 0n : void 0;
+  for (const value of values) {
+    if (value === null || value === void 0) {
+      null_count++;
+      continue;
+    }
+    const statisticValue = physicalStatistic(value, element);
+    if (typeof statisticValue === "object" && !(statisticValue instanceof Uint8Array)) continue;
+    if (typeof statisticValue === "number" && Number.isNaN(statisticValue)) {
+      if (nan_count !== void 0) nan_count++;
+      continue;
+    }
+    if (min_value === void 0 || compareValues(statisticValue, min_value) < 0) min_value = statisticValue;
+    if (max_value === void 0 || compareValues(statisticValue, max_value) > 0) max_value = statisticValue;
+  }
+  if (min_value === 0) min_value = -0;
+  if (max_value === 0) max_value = 0;
+  return { min_value, max_value, null_count, nan_count };
+}
+function isFloat({ type, logical_type }) {
+  return type === "FLOAT" || type === "DOUBLE" || logical_type?.type === "FLOAT16";
+}
+function physicalStatistic(value, element) {
+  if (element.converted_type === "DECIMAL" && typeof value === "number") {
+    return BigInt(Math.round(value * 10 ** (element.scale || 0)));
+  }
+  if (value instanceof Date && (element.type === "INT32" || element.type === "INT64")) {
+    return unconvert(element, [value])[0];
+  }
+  return value;
+}
+function compareValues(left, right) {
+  if (left instanceof Uint8Array && right instanceof Uint8Array) {
+    const length = Math.min(left.length, right.length);
+    for (let i = 0; i < length; i += 1) {
+      if (left[i] !== right[i]) return left[i] - right[i];
+    }
+    return left.length - right.length;
+  }
+  if (typeof left === "string" && typeof right === "string") return compareStrings(left, right);
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+function compareStrings(left, right) {
+  if (left === right) return 0;
+  const length = Math.min(left.length, right.length);
+  let i = 0;
+  while (i < length && left.charCodeAt(i) === right.charCodeAt(i)) i++;
+  if (i > 0) {
+    const prev = left.charCodeAt(i - 1);
+    if (prev >= 55296 && prev <= 56319) i--;
+  }
+  while (i < left.length && i < right.length) {
+    const a = codePointAt(left, i);
+    const b = codePointAt(right, i);
+    if (a !== b) return a - b;
+    i += a > 65535 ? 2 : 1;
+  }
+  return left.length - right.length;
+}
+function codePointAt(str, i) {
+  const code = str.codePointAt(i) ?? 65533;
+  return code >= 55296 && code <= 57343 ? 65533 : code;
+}
+var init_column = __esm({
+  "node_modules/hyparquet-writer/src/column.js"() {
+    init_bloom2();
+    init_datapage();
+    init_dictionary();
+    init_geospatial();
+    init_unconvert();
+  }
+});
+
+// node_modules/hyparquet-writer/src/dremel.js
+function encodeNestedValues(treePath, rows) {
+  const schemaPath = treePath.map((n) => n.element);
+  if (treePath.length < 2) throw new Error("parquet schema path must include column");
+  const definitionLevels = [];
+  const repetitionLevels = [];
+  const maxDefinitionLevel = getMaxDefinitionLevel(treePath);
+  if (treePath.length === 2 && maxDefinitionLevel === 0) {
+    return { values: rows, definitionLevels, repetitionLevels, maxDefinitionLevel };
+  }
+  if (treePath.length === 2 && maxDefinitionLevel === 1) {
+    const definitionLevels2 = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      definitionLevels2[i] = rows[i] === null || rows[i] === void 0 ? 0 : 1;
+    }
+    return { values: rows, definitionLevels: definitionLevels2, repetitionLevels, maxDefinitionLevel };
+  }
+  const repLevelPrior = new Array(treePath.length);
+  let repeatedCount = 0;
+  for (let i = 0; i < treePath.length; i++) {
+    repLevelPrior[i] = repeatedCount;
+    if (schemaPath[i].repetition_type === "REPEATED") repeatedCount++;
+  }
+  const values = [];
+  for (const row of rows) {
+    visit(1, row, 0, 0, false);
+  }
+  return { values, definitionLevels, repetitionLevels, maxDefinitionLevel };
+  function visit(depth, value, defLevel, repLevel, allowNull) {
+    const element = schemaPath[depth];
+    const repetition = element.repetition_type || "REQUIRED";
+    if (depth === treePath.length - 1) {
+      if (value === null || value === void 0) {
+        if (repetition === "REQUIRED" && !allowNull) {
+          throw new Error("parquet required value is undefined");
+        }
+        definitionLevels.push(defLevel);
+      } else {
+        definitionLevels.push(repetition === "REQUIRED" ? defLevel : defLevel + 1);
+      }
+      repetitionLevels.push(repLevel);
+      values.push(value);
+      return;
+    }
+    if (repetition === "REPEATED") {
+      if (value === null || value === void 0) {
+        if (!allowNull) throw new Error("parquet required value is undefined");
+        visit(depth + 1, void 0, defLevel, repLevel, true);
+        return;
+      }
+      if (!Array.isArray(value)) {
+        throw new Error(`parquet repeated field ${element.name} must be an array`);
+      }
+      if (!value.length) {
+        visit(depth + 1, void 0, defLevel, repLevel, true);
+        return;
+      }
+      const isMapEntry = isMapLike(treePath[depth - 1]);
+      const childElement = schemaPath[depth + 1];
+      for (let i = 0; i < value.length; i++) {
+        let childValue = value[i];
+        if (isMapEntry && childValue && typeof childValue === "object" && childElement) {
+          childValue = childValue[childElement.name];
+        }
+        const childRep = i === 0 ? repLevel : repLevelPrior[depth] + 1;
+        visit(depth + 1, childValue, defLevel + 1, childRep, false);
+      }
+      return;
+    }
+    if (repetition === "OPTIONAL") {
+      if (value === null || value === void 0) {
+        visit(depth + 1, void 0, defLevel, repLevel, true);
+      } else {
+        const childValue = getChildValue(depth, value);
+        const childIsNull = childValue === null || childValue === void 0;
+        const isLogicalContainer = isListLike(treePath[depth]) || isMapLike(treePath[depth]);
+        const isStruct = element.num_children && !element.type && !isLogicalContainer;
+        const nextDef = isStruct || !childIsNull ? defLevel + 1 : defLevel;
+        visit(depth + 1, childValue, nextDef, repLevel, childIsNull);
+      }
+      return;
+    }
+    if (value === null || value === void 0) {
+      if (!allowNull) throw new Error("parquet required value is undefined");
+      visit(depth + 1, void 0, defLevel, repLevel, true);
+    } else {
+      visit(depth + 1, getChildValue(depth, value), defLevel, repLevel, false);
+    }
+  }
+  function getChildValue(depth, currentValue) {
+    if (currentValue === null || currentValue === void 0) return void 0;
+    const child = schemaPath[depth + 1];
+    if (!child) return void 0;
+    if (isListLike(treePath[depth])) return currentValue;
+    if (isMapLike(treePath[depth])) {
+      return normalizeMap(currentValue, schemaPath[depth]);
+    }
+    if (typeof currentValue === "object" && !Array.isArray(currentValue)) {
+      return currentValue[child.name];
+    }
+    throw new Error(`parquet expected struct, got ${currentValue}`);
+  }
+}
+function normalizeMap(value, element) {
+  if (value instanceof Map) {
+    return Array.from(value.entries(), ([k, v]) => ({ key: k, value: v }));
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => {
+      if (entry && typeof entry === "object" && "key" in entry && "value" in entry) {
+        return entry;
+      }
+      if (Array.isArray(entry) && entry.length === 2) {
+        return { key: entry[0], value: entry[1] };
+      }
+      throw new Error("parquet map entry must provide key and value");
+    });
+  }
+  if (typeof value === "object") {
+    return Object.entries(value).map(([k, v]) => ({ key: k, value: v }));
+  }
+  throw new Error(`parquet map field ${element.name} must be Map, array, or object`);
+}
+var init_dremel = __esm({
+  "node_modules/hyparquet-writer/src/dremel.js"() {
+    init_schema();
+  }
+});
+
+// node_modules/hyparquet-writer/src/indexes.js
+function writeIndexes(writer, pageIndexes) {
+  for (const { chunk, columnIndex } of pageIndexes) {
+    writeColumnIndex(writer, chunk, columnIndex);
+  }
+  for (const { chunk, offsetIndex } of pageIndexes) {
+    writeOffsetIndex(writer, chunk, offsetIndex);
+  }
+}
+function writeColumnIndex(writer, columnChunk, columnIndex) {
+  if (!columnIndex || columnIndex.min_values.length === 0) return;
+  const columnIndexOffset = writer.offset;
+  serializeTCompactProtocol(writer, {
+    field_1: columnIndex.null_pages,
+    field_2: columnIndex.min_values,
+    field_3: columnIndex.max_values,
+    field_4: BoundaryOrders.indexOf(columnIndex.boundary_order),
+    field_5: columnIndex.null_counts,
+    field_8: columnIndex.nan_counts
+  });
+  columnChunk.column_index_offset = BigInt(columnIndexOffset);
+  columnChunk.column_index_length = writer.offset - columnIndexOffset;
+}
+function writeOffsetIndex(writer, columnChunk, offsetIndex) {
+  if (!offsetIndex || offsetIndex.page_locations.length === 0) return;
+  const offsetIndexOffset = writer.offset;
+  serializeTCompactProtocol(writer, {
+    field_1: offsetIndex.page_locations.map((p) => ({
+      field_1: p.offset,
+      field_2: p.compressed_page_size,
+      field_3: p.first_row_index
+    }))
+  });
+  columnChunk.offset_index_offset = BigInt(offsetIndexOffset);
+  columnChunk.offset_index_length = writer.offset - offsetIndexOffset;
+}
+var init_indexes = __esm({
+  "node_modules/hyparquet-writer/src/indexes.js"() {
+    init_constants();
+    init_thrift();
+  }
+});
+
+// node_modules/hyparquet-writer/src/metadata.js
+function writeMetadata(writer, metadata, statisticsTruncateLength) {
+  const resolveSchemaPath = schemaPathResolver(metadata.schema);
+  const compact = {
+    field_1: metadata.version,
+    field_2: metadata.schema.map((element) => ({
+      field_1: element.type && ParquetTypes.indexOf(element.type),
+      field_2: element.type_length,
+      field_3: element.repetition_type && FieldRepetitionTypes.indexOf(element.repetition_type),
+      field_4: element.name,
+      field_5: element.num_children,
+      field_6: element.converted_type && ConvertedTypes.indexOf(element.converted_type),
+      field_7: element.scale,
+      field_8: element.precision,
+      field_9: element.field_id,
+      field_10: logicalType(element.logical_type)
+    })),
+    field_3: metadata.num_rows,
+    field_4: metadata.row_groups.map((rg) => ({
+      field_1: rg.columns.map((c) => ({
+        field_1: c.file_path,
+        field_2: c.file_offset,
+        field_3: c.meta_data && {
+          field_1: ParquetTypes.indexOf(c.meta_data.type),
+          field_2: c.meta_data.encodings.map((e) => Encodings.indexOf(e)),
+          field_3: c.meta_data.path_in_schema,
+          field_4: CompressionCodecs.indexOf(c.meta_data.codec),
+          field_5: c.meta_data.num_values,
+          field_6: c.meta_data.total_uncompressed_size,
+          field_7: c.meta_data.total_compressed_size,
+          field_8: c.meta_data.key_value_metadata && c.meta_data.key_value_metadata.map((kv) => ({
+            field_1: kv.key,
+            field_2: kv.value
+          })),
+          field_9: c.meta_data.data_page_offset,
+          field_10: c.meta_data.index_page_offset,
+          field_11: c.meta_data.dictionary_page_offset,
+          field_12: c.meta_data.statistics && unconvertStatistics(
+            c.meta_data.statistics,
+            schemaElement(c.meta_data.path_in_schema),
+            statisticsTruncateLength
+          ),
+          field_13: c.meta_data.encoding_stats && c.meta_data.encoding_stats.map((es) => ({
+            field_1: PageTypes.indexOf(es.page_type),
+            field_2: Encodings.indexOf(es.encoding),
+            field_3: es.count
+          })),
+          field_14: c.meta_data.bloom_filter_offset,
+          field_15: c.meta_data.bloom_filter_length,
+          field_16: c.meta_data.size_statistics && {
+            field_1: c.meta_data.size_statistics.unencoded_byte_array_data_bytes,
+            field_2: c.meta_data.size_statistics.repetition_level_histogram,
+            field_3: c.meta_data.size_statistics.definition_level_histogram
+          },
+          field_17: c.meta_data.geospatial_statistics && {
+            field_1: c.meta_data.geospatial_statistics.bbox && thriftBoundingBox(c.meta_data.geospatial_statistics.bbox),
+            field_2: c.meta_data.geospatial_statistics.geospatial_types
+          }
+        },
+        field_4: c.offset_index_offset,
+        field_5: c.offset_index_length,
+        field_6: c.column_index_offset,
+        field_7: c.column_index_length,
+        // field_8: c.crypto_metadata,
+        field_9: c.encrypted_column_metadata
+      })),
+      field_2: rg.total_byte_size,
+      field_3: rg.num_rows,
+      field_4: rg.sorting_columns && rg.sorting_columns.map((sc) => ({
+        field_1: sc.column_idx,
+        field_2: sc.descending,
+        field_3: sc.nulls_first
+      })),
+      field_5: rg.file_offset,
+      field_6: rg.total_compressed_size
+      // field_7: rg.ordinal, // should be int16
+    })),
+    field_5: metadata.key_value_metadata && metadata.key_value_metadata.map((kv) => ({
+      field_1: kv.key,
+      field_2: kv.value
+    })),
+    field_6: metadata.created_by,
+    field_7: metadata.schema.filter((element) => element.type).map(() => ({ field_1: {} }))
+  };
+  const metadataStart = writer.offset;
+  serializeTCompactProtocol(writer, compact);
+  const metadataLength = writer.offset - metadataStart;
+  writer.appendUint32(metadataLength);
+  function schemaElement(path2) {
+    const tree = resolveSchemaPath(path2);
+    return tree[tree.length - 1].element;
+  }
+}
+function thriftBoundingBox(bbox) {
+  return new ThriftStruct([
+    [1, DOUBLE, bbox.xmin],
+    [2, DOUBLE, bbox.xmax],
+    [3, DOUBLE, bbox.ymin],
+    [4, DOUBLE, bbox.ymax],
+    [5, DOUBLE, bbox.zmin],
+    [6, DOUBLE, bbox.zmax],
+    [7, DOUBLE, bbox.mmin],
+    [8, DOUBLE, bbox.mmax]
+  ]);
+}
+function logicalType(type) {
+  if (!type) return;
+  if (type.type === "STRING") return { field_1: {} };
+  if (type.type === "MAP") return { field_2: {} };
+  if (type.type === "LIST") return { field_3: {} };
+  if (type.type === "ENUM") return { field_4: {} };
+  if (type.type === "DECIMAL") return { field_5: {
+    field_1: type.scale,
+    field_2: type.precision
+  } };
+  if (type.type === "DATE") return { field_6: {} };
+  if (type.type === "TIME") return { field_7: {
+    field_1: type.isAdjustedToUTC,
+    field_2: timeUnit(type.unit)
+  } };
+  if (type.type === "TIMESTAMP") return { field_8: {
+    field_1: type.isAdjustedToUTC,
+    field_2: timeUnit(type.unit)
+  } };
+  if (type.type === "INTEGER") return { field_10: new ThriftStruct([
+    [1, BYTE, type.bitWidth],
+    [2, type.isSigned ? TRUE : FALSE, type.isSigned]
+  ]) };
+  if (type.type === "NULL") return { field_11: {} };
+  if (type.type === "JSON") return { field_12: {} };
+  if (type.type === "BSON") return { field_13: {} };
+  if (type.type === "UUID") return { field_14: {} };
+  if (type.type === "FLOAT16") return { field_15: {} };
+  if (type.type === "VARIANT") return { field_16: {} };
+  if (type.type === "GEOMETRY") return { field_17: {
+    field_1: type.crs
+  } };
+  if (type.type === "GEOGRAPHY") return { field_18: {
+    field_1: type.crs,
+    field_2: type.algorithm && EdgeInterpolationAlgorithms.indexOf(type.algorithm)
+  } };
+  if (type.type === "FILE") return { field_19: {} };
+}
+function timeUnit(unit) {
+  if (unit === "NANOS") return { field_3: {} };
+  if (unit === "MICROS") return { field_2: {} };
+  return { field_1: {} };
+}
+var init_metadata2 = __esm({
+  "node_modules/hyparquet-writer/src/metadata.js"() {
+    init_constants();
+    init_schema2();
+    init_thrift();
+    init_unconvert();
+  }
+});
+
+// node_modules/hyparquet-writer/src/snappy.js
+function snappyCompress(input) {
+  const writer = new ByteWriter();
+  writer.appendVarInt(input.length);
+  compressInput(writer, input);
+  return writer.getBytes();
+}
+function hashFunc(key, hashFuncShift) {
+  return Math.imul(key, 506832829) >>> hashFuncShift;
+}
+function load32(array, pos) {
+  return array[pos] + (array[pos + 1] << 8) + (array[pos + 2] << 16) + (array[pos + 3] << 24);
+}
+function equals32(array, pos1, pos2) {
+  return array[pos1] === array[pos2] && array[pos1 + 1] === array[pos2 + 1] && array[pos1 + 2] === array[pos2 + 2] && array[pos1 + 3] === array[pos2 + 3];
+}
+function emitLiteral(writer, input, ip, len) {
+  if (len <= 60) {
+    writer.appendUint8(len - 1 << 2);
+  } else {
+    const value = len - 1;
+    const bytes = value < 256 ? 1 : value < 65536 ? 2 : value < 16777216 ? 3 : 4;
+    writer.appendUint8(59 + bytes << 2);
+    for (let i = 0; i < bytes; i++) {
+      writer.appendUint8(value >>> i * 8);
+    }
+  }
+  writer.appendBytes(input.subarray(ip, ip + len));
+}
+function emitCopyLessThan64(writer, offset, len) {
+  if (len < 12 && offset < 2048) {
+    writer.appendUint8(1 + (len - 4 << 2) + (offset >>> 8 << 5));
+    writer.appendUint8(offset & 255);
+  } else {
+    writer.appendUint8(2 + (len - 1 << 2));
+    writer.appendUint8(offset & 255);
+    writer.appendUint8(offset >>> 8);
+  }
+}
+function emitCopy(writer, offset, len) {
+  while (len >= 68) {
+    emitCopyLessThan64(writer, offset, 64);
+    len -= 64;
+  }
+  if (len > 64) {
+    emitCopyLessThan64(writer, offset, 60);
+    len -= 60;
+  }
+  emitCopyLessThan64(writer, offset, len);
+}
+function compressInput(writer, input) {
+  const inputSize = input.length;
+  let hashTableBits = 1;
+  while (1 << hashTableBits <= inputSize && hashTableBits <= MAX_HASH_TABLE_BITS) {
+    hashTableBits++;
+  }
+  hashTableBits--;
+  const hashFuncShift = 32 - hashTableBits;
+  globalHashTables[hashTableBits] ??= new Uint32Array(1 << hashTableBits);
+  const hashTable = globalHashTables[hashTableBits];
+  hashTable.fill(0);
+  const ipEnd = inputSize;
+  let ipLimit;
+  let ip = 0;
+  let nextEmit = 0;
+  let hash, nextHash;
+  let nextIp, candidate, skip;
+  let bytesBetweenHashLookups;
+  let base, matched, offset;
+  let prevHash, curHash;
+  let flag = true;
+  const INPUT_MARGIN = 15;
+  if (inputSize >= INPUT_MARGIN) {
+    ipLimit = ipEnd - INPUT_MARGIN;
+    ip++;
+    nextHash = hashFunc(load32(input, ip), hashFuncShift);
+    while (flag) {
+      skip = 32;
+      nextIp = ip;
+      do {
+        ip = nextIp;
+        hash = nextHash;
+        bytesBetweenHashLookups = skip >>> 5;
+        skip++;
+        nextIp = ip + bytesBetweenHashLookups;
+        if (ip > ipLimit) {
+          flag = false;
+          break;
+        }
+        nextHash = hashFunc(load32(input, nextIp), hashFuncShift);
+        candidate = hashTable[hash];
+        hashTable[hash] = ip;
+      } while (ip - candidate > MAX_OFFSET || !equals32(input, ip, candidate));
+      if (!flag) {
+        break;
+      }
+      emitLiteral(writer, input, nextEmit, ip - nextEmit);
+      do {
+        base = ip;
+        matched = 4;
+        while (ip + matched < ipEnd && input[ip + matched] === input[candidate + matched]) {
+          matched++;
+        }
+        ip += matched;
+        offset = base - candidate;
+        emitCopy(writer, offset, matched);
+        nextEmit = ip;
+        if (ip >= ipLimit) {
+          flag = false;
+          break;
+        }
+        prevHash = hashFunc(load32(input, ip - 1), hashFuncShift);
+        hashTable[prevHash] = ip - 1;
+        curHash = hashFunc(load32(input, ip), hashFuncShift);
+        candidate = hashTable[curHash];
+        hashTable[curHash] = ip;
+      } while (ip - candidate <= MAX_OFFSET && equals32(input, ip, candidate));
+      if (!flag) {
+        break;
+      }
+      ip++;
+      nextHash = hashFunc(load32(input, ip), hashFuncShift);
+    }
+  }
+  if (nextEmit < ipEnd) {
+    emitLiteral(writer, input, nextEmit, ipEnd - nextEmit);
+  }
+}
+var MAX_HASH_TABLE_BITS, MAX_OFFSET, globalHashTables;
+var init_snappy = __esm({
+  "node_modules/hyparquet-writer/src/snappy.js"() {
+    init_bytewriter();
+    MAX_HASH_TABLE_BITS = 14;
+    MAX_OFFSET = 65535;
+    globalHashTables = new Array(MAX_HASH_TABLE_BITS + 1);
+  }
+});
+
+// node_modules/hyparquet-writer/src/parquet-writer.js
+function groupSize(rowGroupSize, i) {
+  return Array.isArray(rowGroupSize) ? rowGroupSize[Math.min(i, rowGroupSize.length - 1)] : rowGroupSize;
+}
+function groupIterator({ columnDataRows, rowGroupSize }) {
+  if (Array.isArray(rowGroupSize) && !rowGroupSize.length) {
+    throw new Error("rowGroupSize array cannot be empty");
+  }
+  const groups = [];
+  let groupIndex = 0;
+  let groupStartIndex = 0;
+  while (groupStartIndex < columnDataRows) {
+    const size = groupSize(rowGroupSize, groupIndex);
+    groups.push({ groupStartIndex, groupSize: Math.min(size, columnDataRows - groupStartIndex) });
+    groupStartIndex += size;
+    groupIndex++;
+  }
+  return groups;
+}
+function getLeafSchemaPaths(schemaPath) {
+  const leaves = [];
+  dfs(schemaPath);
+  return leaves;
+  function dfs(path2) {
+    const node = path2[path2.length - 1];
+    if (!node.children.length) {
+      leaves.push(path2);
+      return;
+    }
+    for (const child of node.children) {
+      dfs([...path2, child]);
+    }
+  }
+}
+var ParquetWriter;
+var init_parquet_writer = __esm({
+  "node_modules/hyparquet-writer/src/parquet-writer.js"() {
+    init_bloom2();
+    init_column();
+    init_dremel();
+    init_indexes();
+    init_metadata2();
+    init_schema2();
+    init_snappy();
+    init_variant();
+    ParquetWriter = class {
+      /**
+       * @param {object} options
+       * @param {Writer} options.writer
+       * @param {SchemaElement[]} options.schema
+       * @param {CompressionCodec} [options.codec]
+       * @param {Compressors} [options.compressors]
+       * @param {boolean} [options.statistics]
+       * @param {number} [options.statisticsTruncateLength]
+       * @param {boolean | 'always'} [options.columnIndex]
+       * @param {boolean | 'always'} [options.offsetIndex]
+       * @param {KeyValue[]} [options.kvMetadata]
+       * @param {string} [options.createdBy]
+       */
+      constructor({ writer, schema: schema2, codec = "SNAPPY", compressors, statistics = true, statisticsTruncateLength, columnIndex = false, offsetIndex = true, kvMetadata, createdBy = "hyparquet" }) {
+        if (statisticsTruncateLength !== void 0 && statisticsTruncateLength !== Infinity && !(Number.isInteger(statisticsTruncateLength) && statisticsTruncateLength > 0)) {
+          throw new Error("statisticsTruncateLength must be a positive integer or Infinity");
+        }
+        this.writer = writer;
+        this.schema = schema2;
+        this.codec = codec;
+        this.compressors = { SNAPPY: snappyCompress, ...compressors };
+        this.statistics = statistics;
+        this.statisticsTruncateLength = statisticsTruncateLength;
+        this.columnIndex = columnIndex;
+        this.offsetIndex = offsetIndex;
+        this.kvMetadata = kvMetadata;
+        this.createdBy = createdBy;
+        this.row_groups = [];
+        this.num_rows = 0n;
+        this.pendingIndexes = [];
+        this.writer.appendUint32(827474256);
+      }
+      /**
+       * Write data to the file.
+       * Will split data into row groups of the specified size.
+       * Calls writer.flush() (if defined) after each row group, and between the
+       * data pages inside one; if it returns a Promise, encoding waits for it
+       * before going on.
+       *
+       * @param {object} options
+       * @param {ColumnSource[]} options.columnData
+       * @param {number | number[]} [options.rowGroupSize]
+       * @param {number} [options.pageSize]
+       * @param {number} [options.dictionarySize]
+       * @returns {void | Promise<void>}
+       */
+      write(options) {
+        const steps = this.writeSteps(options);
+        while (!steps.next().done) {
+          const flushed = this.writer.flush?.();
+          if (flushed) {
+            return Promise.resolve(flushed).then(async () => {
+              while (!steps.next().done) {
+                const pending = this.writer.flush?.();
+                if (pending) await pending;
+              }
+            });
+          }
+        }
+      }
+      /**
+       * Encode the row groups, yielding wherever the writer may be flushed:
+       * between data pages, between leaf columns, and after each row group.
+       *
+       * @param {object} options
+       * @param {ColumnSource[]} options.columnData
+       * @param {number | number[]} [options.rowGroupSize]
+       * @param {number} [options.pageSize]
+       * @param {number} [options.dictionarySize]
+       * @returns {Generator<void, void>}
+       */
+      *writeSteps({ columnData, rowGroupSize = [1e3, 1e5], pageSize = 1048576, dictionarySize }) {
+        for (const { codec = this.codec } of columnData) {
+          if (codec !== "UNCOMPRESSED" && !this.compressors[codec]) {
+            throw new Error(`parquet no compressor for codec ${codec}`);
+          }
+        }
+        const columnDataRows = columnData[0]?.data?.length || 0;
+        const resolveSchemaPath = schemaPathResolver(this.schema);
+        for (const { groupStartIndex, groupSize: groupSize2 } of groupIterator({ columnDataRows, rowGroupSize })) {
+          const groupStartOffset = this.writer.offset;
+          const columns = [];
+          for (let j = 0; j < columnData.length; j++) {
+            if (j > 0) yield;
+            const { name, data, encoding, codec = this.codec, columnIndex = this.columnIndex, offsetIndex = this.offsetIndex, shredding, bloomFilter, statistics = this.statistics } = columnData[j];
+            if (columnIndex && !offsetIndex) {
+              throw new Error("parquet ColumnIndex cannot be present without OffsetIndex");
+            }
+            if (data.length !== columnDataRows) {
+              throw new Error("parquet columns must have the same length");
+            }
+            const groupData = data.slice(groupStartIndex, groupStartIndex + groupSize2);
+            const columnPath = resolveSchemaPath([name]);
+            const leafPaths = getLeafSchemaPaths(columnPath);
+            const columnElement = columnPath.at(-1)?.element;
+            const shreddingConfig = shredding && shredding !== true ? shredding : void 0;
+            const isVariant = columnElement?.logical_type?.type === "VARIANT";
+            const isRequired = columnElement?.repetition_type === "REQUIRED";
+            const rows = isVariant ? encodeVariantColumn(Array.from(groupData), shreddingConfig, { name, required: isRequired }) : groupData;
+            for (const [leafIndex, leafPath] of leafPaths.entries()) {
+              if (leafIndex > 0) yield;
+              const schemaPath = leafPath.map((node) => node.element);
+              const column = {
+                columnName: schemaPath.slice(1).map((s) => s.name).join("."),
+                element: schemaPath[schemaPath.length - 1],
+                schemaPath,
+                codec,
+                compressors: this.compressors,
+                stats: statistics,
+                statisticsTruncateLength: this.statisticsTruncateLength,
+                pageSize,
+                dictionarySize,
+                columnIndex,
+                offsetIndex,
+                encoding,
+                bloomFilter
+              };
+              const pageData = encodeNestedValues(leafPath, rows);
+              const result = yield* writeColumnPages({
+                writer: this.writer,
+                column,
+                pageData
+              });
+              columns.push(result.chunk);
+              this.pendingIndexes.push(result);
+            }
+          }
+          let total_byte_size = 0n;
+          for (const { meta_data } of columns) total_byte_size += meta_data?.total_uncompressed_size ?? 0n;
+          this.num_rows += BigInt(groupSize2);
+          this.row_groups.push({
+            columns,
+            total_byte_size,
+            num_rows: BigInt(groupSize2),
+            total_compressed_size: BigInt(this.writer.offset - groupStartOffset)
+          });
+          yield;
+        }
+      }
+      /**
+       * Finish writing the file.
+       *
+       * @returns {void | Promise<void>}
+       */
+      finish() {
+        writeIndexes(this.writer, this.pendingIndexes);
+        writeBlooms(this.writer, this.pendingIndexes);
+        const metadata = {
+          version: 2,
+          created_by: this.createdBy,
+          schema: this.schema,
+          num_rows: this.num_rows,
+          row_groups: this.row_groups,
+          metadata_length: 0,
+          key_value_metadata: this.kvMetadata
+        };
+        delete metadata.metadata_length;
+        writeMetadata(this.writer, metadata, this.statisticsTruncateLength);
+        this.writer.appendUint32(827474256);
+        return this.writer.finish();
+      }
+    };
+  }
+});
+
+// node_modules/hyparquet-writer/src/write.js
+function parquetWrite({
+  writer,
+  columnData,
+  schema: schema2,
+  codec = "SNAPPY",
+  compressors,
+  statistics = true,
+  statisticsTruncateLength,
+  columnIndex,
+  offsetIndex,
+  rowGroupSize = [1e3, 1e5],
+  kvMetadata,
+  createdBy,
+  pageSize = 1048576,
+  dictionarySize
+}) {
+  columnData = columnData.map((col) => {
+    if (col.shredding === true && col.type === "VARIANT") {
+      const detected = autoDetectShredding(Array.from(col.data));
+      return detected ? { ...col, shredding: detected } : { ...col, shredding: void 0 };
+    }
+    if (col.shredding !== void 0 && col.shredding !== true && col.type === "VARIANT") {
+      const shredding = normalizeShreddingConfig(col.shredding);
+      return shredding ? { ...col, shredding } : { ...col, shredding: void 0 };
+    }
+    return col;
+  });
+  if (!schema2) {
+    schema2 = schemaFromColumnData({ columnData });
+  } else if (columnData.some(({ type }) => type)) {
+    throw new Error("cannot provide both schema and columnData type");
+  } else {
+  }
+  const pq = new ParquetWriter({
+    writer,
+    schema: schema2,
+    codec,
+    compressors,
+    statistics,
+    statisticsTruncateLength,
+    columnIndex,
+    offsetIndex,
+    kvMetadata,
+    createdBy
+  });
+  const w = pq.write({
+    columnData,
+    rowGroupSize,
+    pageSize,
+    dictionarySize
+  });
+  return w ? w.then(() => pq.finish()) : pq.finish();
+}
+function parquetWriteBuffer(options) {
+  const writer = new ByteWriter();
+  parquetWrite({ ...options, writer });
+  return writer.getBuffer();
+}
+var init_write = __esm({
+  "node_modules/hyparquet-writer/src/write.js"() {
+    init_bytewriter();
+    init_parquet_writer();
+    init_schema2();
+    init_variant();
+  }
+});
+
+// node_modules/hyparquet-writer/src/write-rows.js
+function parquetWriteRows({ writer, rows, columns, schema: schema2, rowGroupSize = [1e3, 1e5], pageSize, dictionarySize, ...options }) {
+  if (!Array.isArray(columns) || columns.length === 0) {
+    throw new Error("parquetWriteRows requires a non-empty columns array");
+  }
+  const isArray = Array.isArray(rows);
+  const source = rows;
+  const isAsync = !isArray && source && typeof source[Symbol.asyncIterator] === "function";
+  const isSync = !isArray && source && typeof source[Symbol.iterator] === "function";
+  if (!isArray && !isAsync && !isSync) {
+    throw new Error("parquetWriteRows expects a rows array, iterable, or async iterable");
+  }
+  if (Array.isArray(rowGroupSize) && !rowGroupSize.length) {
+    throw new Error("rowGroupSize array cannot be empty");
+  }
+  const fields = columns.map((s) => s.name);
+  let pq;
+  function* windows() {
+    if (isArray) {
+      let i = 0;
+      let g = 0;
+      while (i < rows.length) {
+        const size = Math.min(groupSize(rowGroupSize, g++), rows.length - i);
+        yield { src: rows, start: i, size };
+        i += size;
+      }
+    } else {
+      let batch = [];
+      let g = 0;
+      let target = groupSize(rowGroupSize, 0);
+      for (const row of source) {
+        batch.push(row);
+        if (batch.length >= target) {
+          yield { src: batch, start: 0, size: batch.length };
+          batch = [];
+          target = groupSize(rowGroupSize, ++g);
+        }
+      }
+      if (batch.length) yield { src: batch, start: 0, size: batch.length };
+    }
+  }
+  function writeWindow(src, start, size) {
+    const cols = transposeWindow(src, fields, start, size);
+    const columnData = columns.map((spec, c) => ({ ...spec, data: cols[c] }));
+    if (!pq) {
+      pq = new ParquetWriter({ writer, schema: schema2 ?? schemaFromColumnData({ columnData }), ...options });
+    }
+    return pq.write({ columnData, rowGroupSize: size, pageSize, dictionarySize });
+  }
+  const it = windows();
+  function drain() {
+    for (let next = it.next(); !next.done; next = it.next()) {
+      const { src, start, size } = next.value;
+      const r = writeWindow(src, start, size);
+      if (r) return r.then(drain);
+    }
+  }
+  async function drainAsync() {
+    let batch = [];
+    let g = 0;
+    let target = groupSize(rowGroupSize, 0);
+    for await (const row of source) {
+      batch.push(row);
+      if (batch.length >= target) {
+        await writeWindow(batch, 0, batch.length);
+        batch = [];
+        target = groupSize(rowGroupSize, ++g);
+      }
+    }
+    if (batch.length) await writeWindow(batch, 0, batch.length);
+  }
+  function finish() {
+    if (!pq) {
+      const columnData = columns.map((spec) => ({ ...spec, data: [] }));
+      pq = new ParquetWriter({ writer, schema: schema2 ?? schemaFromColumnData({ columnData }), ...options });
+      const w = pq.write({ columnData, rowGroupSize, pageSize, dictionarySize });
+      if (w) return w.then(() => pq?.finish());
+    }
+    return pq?.finish();
+  }
+  if (isAsync) return drainAsync().then(finish);
+  const drained = drain();
+  return drained ? drained.then(finish) : finish();
+}
+function transposeWindow(rows, fields, start, size) {
+  const width = fields.length;
+  const cols = new Array(width);
+  for (let c = 0; c < width; c++) cols[c] = new Array(size);
+  for (let k = 0; k < size; k++) {
+    const row = rows[start + k];
+    for (let c = 0; c < width; c++) cols[c][k] = row[fields[c]];
+  }
+  return cols;
+}
+var init_write_rows = __esm({
+  "node_modules/hyparquet-writer/src/write-rows.js"() {
+    init_parquet_writer();
+    init_schema2();
+  }
+});
+
+// node_modules/hyparquet-writer/src/index.js
+var init_src2 = __esm({
+  "node_modules/hyparquet-writer/src/index.js"() {
+    init_write();
+    init_write_rows();
+    init_schema2();
+    init_bytewriter();
+    init_parquet_writer();
+    init_wkb();
+  }
+});
+
+// node_modules/hyparquet-writer/src/node.js
+var node_exports = {};
+__export(node_exports, {
+  ByteWriter: () => ByteWriter,
+  ParquetWriter: () => ParquetWriter,
+  autoSchemaElement: () => autoSchemaElement,
+  fileWriter: () => fileWriter,
+  geojsonToWkb: () => geojsonToWkb,
+  parquetWrite: () => parquetWrite,
+  parquetWriteBuffer: () => parquetWriteBuffer,
+  parquetWriteFile: () => parquetWriteFile,
+  parquetWriteRows: () => parquetWriteRows,
+  schemaFromColumnData: () => schemaFromColumnData
+});
+function parquetWriteFile(options) {
+  const { filename, ...rest } = options;
+  const writer = fileWriter(filename);
+  parquetWrite({ ...rest, writer });
+}
+function fileWriter(filename) {
+  const writer = new ByteWriter();
+  const chunkSize = 1e6;
+  import_fs.default.writeFileSync(filename, "", { flag: "w" });
+  function flush() {
+    const chunk = new Uint8Array(writer.buffer, 0, writer.index);
+    import_fs.default.writeFileSync(filename, chunk, { flag: "a" });
+    writer.index = 0;
+  }
+  writer.ensure = function(size) {
+    if (writer.index > chunkSize) {
+      flush();
+    }
+    if (writer.index + size > writer.buffer.byteLength) {
+      const newSize = Math.max(writer.buffer.byteLength * 2, writer.index + size);
+      const newBuffer = new ArrayBuffer(newSize);
+      new Uint8Array(newBuffer).set(new Uint8Array(writer.buffer));
+      writer.buffer = newBuffer;
+      writer.view = new DataView(writer.buffer);
+    }
+  };
+  writer.getBuffer = function() {
+    throw new Error("getBuffer not supported for FileWriter");
+  };
+  writer.getBytes = function() {
+    throw new Error("getBytes not supported for FileWriter");
+  };
+  writer.finish = function() {
+    flush();
+  };
+  return writer;
+}
+var import_fs;
+var init_node2 = __esm({
+  "node_modules/hyparquet-writer/src/node.js"() {
+    import_fs = __toESM(require("fs"), 1);
+    init_bytewriter();
+    init_write();
+    init_src2();
+  }
+});
+
 // src/worker.js
 var readline = require("node:readline");
 var nodeCrypto = require("node:crypto");
-var fs = require("node:fs");
+var fs2 = require("node:fs");
 var path = require("node:path");
 var mysql = require_mysql2();
+var { ByteWriter: ByteWriter2, ParquetWriter: ParquetWriter2 } = (init_node2(), __toCommonJS(node_exports));
 var PASSWORD_SECRET = "db_password";
 var FIELD_KEY_SECRET = "field_key";
 var CONNECT_TIMEOUT_MS = 1e4;
@@ -23350,8 +27478,144 @@ function csvField(value, excelSafe) {
   if (excelSafe && typeof value === "string" && /^[=+\-@\t\r]/.test(s) && !NUMERIC_TEXT.test(s)) s = "'" + s;
   return /[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
+var PARQUET_GROUP_ROWS = 1e5;
+var PARQUET_GROUP_BYTES = 64 * 1024 * 1024;
+var BINARY_TYPES = /* @__PURE__ */ new Set([T.STRING, T.VAR_STRING, T.VARCHAR, T.BLOB, T.TINY_BLOB, T.MEDIUM_BLOB, T.LONG_BLOB, T.BIT, T.GEOMETRY]);
+var BINARY_CHARSET = 63;
+var MYSQL_DATETIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?$/;
+function parquetKind(field, encrypted) {
+  if (encrypted) return "string";
+  const t = field.columnType;
+  if (t === T.LONGLONG && field.flags & UNSIGNED_FLAG) return "uint64";
+  if (INT_TYPES.has(t)) return "int64";
+  if (FLOAT_TYPES.has(t)) return "double";
+  if (DECIMAL_TYPES.has(t)) return "string";
+  if (DATETIME_TYPES.has(t)) return "timestamp";
+  if (BINARY_TYPES.has(t) && field.characterSet === BINARY_CHARSET) return "binary";
+  return "string";
+}
+function parquetSchemaElement(name, kind) {
+  const base = { name, repetition_type: "OPTIONAL" };
+  switch (kind) {
+    case "int64":
+      return { ...base, type: "INT64" };
+    case "uint64":
+      return { ...base, type: "INT64", converted_type: "UINT_64" };
+    case "double":
+      return { ...base, type: "DOUBLE" };
+    case "timestamp":
+      return { ...base, type: "INT64", logical_type: { type: "TIMESTAMP", isAdjustedToUTC: false, unit: "MICROS" } };
+    case "binary":
+      return { ...base, type: "BYTE_ARRAY" };
+    default:
+      return { ...base, type: "BYTE_ARRAY", converted_type: "UTF8" };
+  }
+}
+function mysqlDateToMicros(s) {
+  const m = MYSQL_DATETIME.exec(s);
+  if (!m) return null;
+  const y = +m[1];
+  const mo = +m[2];
+  const d = +m[3];
+  const h = +(m[4] || 0);
+  const mi = +(m[5] || 0);
+  const se = +(m[6] || 0);
+  if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || se > 59) return null;
+  const dt = /* @__PURE__ */ new Date(0);
+  dt.setUTCFullYear(y, mo - 1, d);
+  dt.setUTCHours(h, mi, se, 0);
+  if (dt.getUTCDate() !== d || dt.getUTCMonth() !== mo - 1) return null;
+  return BigInt(dt.getTime()) * 1000n + BigInt((m[7] || "").padEnd(6, "0"));
+}
+function textValue(v) {
+  if (typeof v === "string") return v;
+  if (Buffer.isBuffer(v)) return "0x" + v.toString("hex");
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+var FdWriter = class extends ByteWriter2 {
+  constructor(fd) {
+    super(1 << 20);
+    this.fd = fd;
+  }
+  flush() {
+    const bytes = new Uint8Array(this.buffer, 0, this.index);
+    let off = 0;
+    while (off < bytes.length) off += fs2.writeSync(this.fd, bytes, off, bytes.length - off);
+    this.index = 0;
+  }
+  finish() {
+    this.flush();
+  }
+};
+function createParquetSink(fd, names, kinds) {
+  const writer = new ParquetWriter2({
+    writer: new FdWriter(fd),
+    schema: [{ name: "root", num_children: names.length }, ...names.map((n, i) => parquetSchemaElement(n, kinds[i]))],
+    createdBy: "cindy mysql-vault"
+  });
+  let cols = names.map(() => []);
+  let buffered = 0;
+  let bytes = 0;
+  let badDates = 0;
+  const convert = kinds.map((kind) => {
+    switch (kind) {
+      case "int64":
+      case "uint64":
+        return (v) => typeof v === "bigint" ? v : BigInt(typeof v === "number" ? Math.trunc(v) : String(v));
+      case "double":
+        return (v) => Number(v);
+      case "timestamp":
+        return (v) => {
+          const r = v instanceof Date ? BigInt(v.getTime()) * 1000n : mysqlDateToMicros(String(v));
+          if (r === null) badDates++;
+          return r;
+        };
+      case "binary":
+        return (v) => Buffer.isBuffer(v) ? v : Buffer.from(textValue(v), "utf8");
+      default:
+        return textValue;
+    }
+  });
+  const flushGroup = () => {
+    if (!buffered) return;
+    writer.write({ columnData: names.map((name, i) => ({ name, data: cols[i] })), rowGroupSize: buffered });
+    cols = names.map(() => []);
+    buffered = 0;
+    bytes = 0;
+  };
+  return {
+    push(row) {
+      for (let i = 0; i < row.length; i++) {
+        const v = row[i];
+        if (v === null || v === void 0) {
+          cols[i].push(null);
+          bytes += 1;
+          continue;
+        }
+        const c = convert[i](v);
+        cols[i].push(c);
+        bytes += typeof c === "string" ? c.length * 2 : c && c.length !== void 0 ? c.length : 8;
+      }
+      buffered++;
+      if (buffered >= PARQUET_GROUP_ROWS || bytes >= PARQUET_GROUP_BYTES) flushGroup();
+    },
+    finish() {
+      flushGroup();
+      writer.finish();
+    },
+    get badDates() {
+      return badDates;
+    }
+  };
+}
+function parquetPandasType(kind, field, encrypted) {
+  if (kind === "binary") return "bytes";
+  if (kind === "double") return "Float64";
+  return pandasType(field, encrypted);
+}
 function safeFileName(name) {
-  let base = String(name || "").trim().replace(/\.csv$/i, "");
+  let base = String(name || "").trim().replace(/\.(csv|parquet)$/i, "");
   base = base.replace(/[^\p{L}\p{N}_.-]+/gu, "_").replace(/^[._-]+/, "").slice(0, 80);
   if (!base) {
     const d = /* @__PURE__ */ new Date();
@@ -23360,13 +27624,13 @@ function safeFileName(name) {
   }
   return base;
 }
-function claimTemp(dir, base) {
+function claimTemp(dir, base, ext) {
   for (let i = 0; i < 1e3; i++) {
-    const name = i === 0 ? `${base}.csv` : `${base}-${i}.csv`;
+    const name = i === 0 ? `${base}.${ext}` : `${base}-${i}.${ext}`;
     const full = path.join(dir, name);
-    if (fs.existsSync(full)) continue;
+    if (fs2.existsSync(full)) continue;
     try {
-      const fd = fs.openSync(full + ".part", "wx", 384);
+      const fd = fs2.openSync(full + ".part", "wx", 384);
       return { name, full, tmp: full + ".part", fd };
     } catch (err) {
       if (err.code === "EEXIST") continue;
@@ -23382,16 +27646,16 @@ function finalizeTemp(dir, base, claimed) {
     for (let i = 0; i < 1e3; i++) {
       try {
         try {
-          fs.linkSync(claimed.tmp, full);
+          fs2.linkSync(claimed.tmp, full);
         } catch (err) {
           if (err.code === "EEXIST") throw err;
           try {
-            fs.copyFileSync(claimed.tmp, full, fs.constants.COPYFILE_EXCL);
-            fs.chmodSync(full, 384);
+            fs2.copyFileSync(claimed.tmp, full, fs2.constants.COPYFILE_EXCL);
+            fs2.chmodSync(full, 384);
           } catch (copyErr) {
             if (copyErr.code !== "EEXIST") {
               try {
-                fs.unlinkSync(full);
+                fs2.unlinkSync(full);
               } catch {
               }
             }
@@ -23401,14 +27665,14 @@ function finalizeTemp(dir, base, claimed) {
         return { name, full };
       } catch (err) {
         if (err.code !== "EEXIST") throw err;
-        name = `${base}-${Date.now()}-${i}.csv`;
+        name = `${base}-${Date.now()}-${i}${path.extname(claimed.name)}`;
         full = path.join(dir, name);
       }
     }
     throw new UserError("\u65E0\u6CD5\u4FDD\u5B58\u5BFC\u51FA\u6587\u4EF6\uFF0C\u8BF7\u6362\u4E00\u4E2A\u6587\u4EF6\u540D\u3002");
   } finally {
     try {
-      fs.unlinkSync(claimed.tmp);
+      fs2.unlinkSync(claimed.tmp);
     } catch {
     }
   }
@@ -23416,11 +27680,11 @@ function finalizeTemp(dir, base, claimed) {
 function cleanStaleParts(dir) {
   try {
     const cutoff = Date.now() - 60 * 60 * 1e3;
-    for (const f of fs.readdirSync(dir)) {
-      if (!f.endsWith(".csv.part")) continue;
+    for (const f of fs2.readdirSync(dir)) {
+      if (!f.endsWith(".csv.part") && !f.endsWith(".parquet.part")) continue;
       const full = path.join(dir, f);
-      const st = fs.lstatSync(full);
-      if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(full);
+      const st = fs2.lstatSync(full);
+      if (st.isFile() && st.mtimeMs < cutoff) fs2.unlinkSync(full);
     }
   } catch {
   }
@@ -23428,16 +27692,16 @@ function cleanStaleParts(dir) {
 function ensureExportDir(workdir) {
   const dir = path.join(workdir, "exports");
   try {
-    fs.mkdirSync(dir, { mode: 448 });
+    fs2.mkdirSync(dir, { mode: 448 });
   } catch (err) {
     if (err.code !== "EEXIST") throw err;
   }
-  const st = fs.lstatSync(dir);
+  const st = fs2.lstatSync(dir);
   if (st.isSymbolicLink() || !st.isDirectory()) {
     throw new UserError("\u5DE5\u4F5C\u76EE\u5F55\u91CC\u7684 exports \u4E0D\u662F\u666E\u901A\u6587\u4EF6\u5939\uFF08\u53EF\u80FD\u662F\u6307\u5411\u522B\u5904\u7684\u94FE\u63A5\uFF09\uFF0C\u4E3A\u907F\u514D\u628A\u6570\u636E\u5199\u5230\u522B\u7684\u4F4D\u7F6E\uFF0C\u5DF2\u505C\u6B62\u5BFC\u51FA\u3002", "EXPORT_DIR_INVALID");
   }
   try {
-    fs.writeFileSync(path.join(dir, ".gitignore"), "# \u5BFC\u51FA\u7684\u6570\u636E\u53EF\u80FD\u542B\u660E\u6587\u654F\u611F\u4FE1\u606F\uFF0C\u4E0D\u8981\u63D0\u4EA4\u5230\u4EE3\u7801\u4ED3\u5E93\n*\n", { flag: "wx" });
+    fs2.writeFileSync(path.join(dir, ".gitignore"), "# \u5BFC\u51FA\u7684\u6570\u636E\u53EF\u80FD\u542B\u660E\u6587\u654F\u611F\u4FE1\u606F\uFF0C\u4E0D\u8981\u63D0\u4EA4\u5230\u4EE3\u7801\u4ED3\u5E93\n*\n", { flag: "wx" });
   } catch {
   }
   cleanStaleParts(dir);
@@ -23464,9 +27728,12 @@ async function exportCsv(request) {
   const values = readValues(p);
   const encIdx = readEncryptParams(p, values);
   const mode = ["plain", "masked", "cipher"].includes(p.encryptedMode) ? p.encryptedMode : "plain";
-  const excelSafe = p.bom === true;
+  const format = p.format === void 0 || p.format === null || p.format === "" ? "csv" : p.format;
+  if (format !== "csv" && format !== "parquet") throw new UserError("format \u53EA\u80FD\u662F csv \u6216 parquet\u3002");
+  const parquet = format === "parquet";
+  const excelSafe = !parquet && p.bom === true;
   const workdir = typeof p.workdir === "string" ? p.workdir : "";
-  if (!workdir || !path.isAbsolute(workdir) || !fs.existsSync(workdir)) {
+  if (!workdir || !path.isAbsolute(workdir) || !fs2.existsSync(workdir)) {
     throw new UserError("\u62FF\u4E0D\u5230\u5F53\u524D\u4EFB\u52A1\u7684\u672C\u5730\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u65E0\u6CD5\u5BFC\u51FA\u6587\u4EF6\u3002", "NO_WORKDIR");
   }
   const exportId = typeof p.exportId === "string" ? p.exportId : null;
@@ -23488,14 +27755,23 @@ async function exportCsv(request) {
       checkCancelled();
       const dir = ensureExportDir(workdir);
       const base = safeFileName(p.fileName);
-      const claimed = claimTemp(dir, base);
+      const claimed = claimTemp(dir, base, format);
       let fields = [];
       let encSet = /* @__PURE__ */ new Set();
       let dateSet = /* @__PURE__ */ new Set();
       let rows = 0;
       let failures = 0;
       let capped = false;
-      const out = fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: "utf8" });
+      let kinds = [];
+      let sink = null;
+      let fdOpen = true;
+      const closeFd = () => {
+        if (fdOpen) {
+          fdOpen = false;
+          fs2.closeSync(claimed.fd);
+        }
+      };
+      const out = parquet ? null : fs2.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: "utf8" });
       const ticker = setInterval(() => sendProgress(exportId, rows), PROGRESS_EVERY_MS);
       try {
         try {
@@ -23514,8 +27790,17 @@ async function exportCsv(request) {
               reject(err);
             }
           };
-          const end = () => out.end((err) => err ? reject(err) : resolve());
-          out.on("error", fail);
+          const end = parquet ? () => {
+            try {
+              if (!sink) throw new UserError("\u8FD9\u6761\u8BED\u53E5\u6CA1\u6709\u8FD4\u56DE\u7ED3\u679C\u96C6\uFF0C\u65E0\u6CD5\u5BFC\u51FA\u3002");
+              sink.finish();
+              closeFd();
+              resolve();
+            } catch (err) {
+              reject(err);
+            }
+          } : () => out.end((err) => err ? reject(err) : resolve());
+          if (out) out.on("error", fail);
           state.abortQuery = () => fail(new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED"));
           const q = c.query({ sql, values: bound, timeout: EXPORT_TIMEOUT_MS, rowsAsArray: true });
           q.on("fields", (f) => {
@@ -23527,7 +27812,17 @@ async function exportCsv(request) {
               return;
             }
             dateSet = new Set(fields.map((x, i) => DATETIME_TYPES.has(x.columnType) ? i : -1).filter((i) => i >= 0));
-            out.write(dedupeNames(fields.map((x) => x.name)).map((n) => csvField(n, excelSafe)).join(",") + "\n");
+            const names = dedupeNames(fields.map((x) => x.name));
+            if (parquet) {
+              kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
+              try {
+                sink = createParquetSink(claimed.fd, names, kinds);
+              } catch (err) {
+                fail(err);
+              }
+              return;
+            }
+            out.write(names.map((n) => csvField(n, excelSafe)).join(",") + "\n");
           });
           q.on("result", (row) => {
             if (finished || !Array.isArray(row) || row.length !== fields.length) return;
@@ -23552,6 +27847,14 @@ async function exportCsv(request) {
               if (typeof row[i] === "string" && row[i].startsWith("0000-00-00")) row[i] = null;
             }
             rows++;
+            if (parquet) {
+              try {
+                sink.push(row);
+              } catch (err) {
+                fail(err);
+              }
+              return;
+            }
             if (!out.write(row.map((v) => csvField(v, excelSafe)).join(",") + "\n")) {
               c.pause();
               out.once("drain", () => c.resume());
@@ -23567,9 +27870,15 @@ async function exportCsv(request) {
         });
         checkCancelled();
       } catch (err) {
-        out.destroy();
+        if (out) out.destroy();
+        else {
+          try {
+            closeFd();
+          } catch {
+          }
+        }
         try {
-          fs.unlinkSync(claimed.tmp);
+          fs2.unlinkSync(claimed.tmp);
         } catch {
         }
         throw state.cancelled ? new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED") : err;
@@ -23580,28 +27889,44 @@ async function exportCsv(request) {
       const target = finalizeTemp(dir, base, claimed);
       if (exportId) rememberFinished(exportId, target.full);
       const headerNames = dedupeNames(fields.map((f) => f.name));
-      const columns = fields.map((f, i) => ({ name: headerNames[i], type: pandasType(f, encSet.has(i)), encrypted: encSet.has(i) || void 0 }));
-      const dtype = {};
-      const dates = [];
-      for (const col of columns) {
-        if (col.type === "datetime") dates.push(col.name);
-        else dtype[col.name] = col.type;
-      }
+      const columns = fields.map((f, i) => ({
+        name: headerNames[i],
+        type: parquet ? parquetPandasType(kinds[i], f, encSet.has(i)) : pandasType(f, encSet.has(i)),
+        encrypted: encSet.has(i) || void 0
+      }));
       const rel = path.posix.join("exports", target.name);
-      const snippet = `pd.read_csv(${JSON.stringify(rel)}, dtype=${JSON.stringify(dtype)}, parse_dates=${JSON.stringify(dates)}, keep_default_na=False, na_values=[""])`;
+      let snippet;
+      if (parquet) {
+        snippet = `pd.read_parquet(${JSON.stringify(rel)}, dtype_backend="numpy_nullable")`;
+      } else {
+        const dtype = {};
+        const dates = [];
+        for (const col of columns) {
+          if (col.type === "datetime") dates.push(col.name);
+          else dtype[col.name] = col.type;
+        }
+        snippet = `pd.read_csv(${JSON.stringify(rel)}, dtype=${JSON.stringify(dtype)}, parse_dates=${JSON.stringify(dates)}, keep_default_na=False, na_values=[""])`;
+      }
       const notes = [];
       if (capped) notes.push(`\u8D85\u8FC7 ${EXPORT_MAX_ROWS} \u884C\uFF0C\u53EA\u5BFC\u51FA\u4E86\u524D ${EXPORT_MAX_ROWS} \u884C\uFF0C\u8BF7\u6309\u65F6\u95F4\u6216 ID \u5206\u6BB5\u5BFC\u51FA\u3002`);
       if (failures) notes.push(`\u6709 ${failures} \u4E2A\u52A0\u5BC6\u503C\u6CA1\u80FD\u89E3\u5BC6\uFF0C\u5DF2\u5199\u6210 [\u89E3\u5BC6\u5931\u8D25]\u3002`);
       if (headerNames.some((n, i) => n !== fields[i].name)) notes.push("\u7ED3\u679C\u91CC\u6709\u91CD\u540D\u5217\uFF0C\u5DF2\u5728\u6587\u4EF6\u4E2D\u6539\u540D\u4E3A \u5217\u540D_2\u3001\u5217\u540D_3\u3002");
-      notes.push("NULL \u548C\u7A7A\u5B57\u7B26\u4E32\u5728\u6587\u4EF6\u91CC\u90FD\u662F\u7A7A\u503C\uFF0C\u8BFB\u5165\u540E\u90FD\u662F NaN\uFF1B\u96F6\u65E5\u671F 0000-00-00 \u5199\u6210\u4E86\u7A7A\u503C\u3002");
+      if (parquet) {
+        notes.push("Parquet \u6587\u4EF6\u5DF2\u5E26\u597D\u5B57\u6BB5\u7C7B\u578B\uFF1ANULL \u8BFB\u5165\u540E\u662F\u7F3A\u5931\u503C\uFF0C\u7A7A\u5B57\u7B26\u4E32\u4FDD\u6301\u4E3A\u7A7A\u5B57\u7B26\u4E32\uFF1B\u65E5\u671F\u65F6\u95F4\u4E0D\u5E26\u65F6\u533A\uFF1B\u96F6\u65E5\u671F\u5199\u6210\u4E86\u7A7A\u503C\u3002\u8BFB\u53D6\u9700\u8981\u672C\u673A\u88C5\u6709 pyarrow\uFF08pip install pyarrow\uFF09\uFF0Cdtype_backend \u9700\u8981 pandas 2.0 \u4EE5\u4E0A\uFF0C\u65E7\u7248 pandas \u53BB\u6389\u8FD9\u4E2A\u53C2\u6570\u5373\u53EF\u3002");
+        if (sink && sink.badDates) notes.push(`\u6709 ${sink.badDates} \u4E2A\u65E5\u671F\u503C\u65E0\u6CD5\u8BC6\u522B\uFF08\u5982\u6708\u4EFD\u6216\u65E5\u671F\u4E3A 0\uFF09\uFF0C\u5199\u6210\u4E86\u7A7A\u503C\u3002`);
+        if (columns.some((col, i) => DECIMAL_TYPES.has(fields[i].columnType) && !col.encrypted)) notes.push("DECIMAL \u5217\u6309\u6587\u672C\u4FDD\u5B58\u4EE5\u4FDD\u8BC1\u7CBE\u786E\uFF0C\u8BA1\u7B97\u524D\u7528 pd.to_numeric \u6216 decimal.Decimal \u8F6C\u6362\u3002");
+      } else {
+        notes.push("NULL \u548C\u7A7A\u5B57\u7B26\u4E32\u5728\u6587\u4EF6\u91CC\u90FD\u662F\u7A7A\u503C\uFF0C\u8BFB\u5165\u540E\u90FD\u662F NaN\uFF1B\u96F6\u65E5\u671F 0000-00-00 \u5199\u6210\u4E86\u7A7A\u503C\u3002");
+      }
       if (excelSafe) notes.push("Excel \u6A21\u5F0F\u4E0B\u4EE5 = + - @ \u5F00\u5934\u7684\u503C\u524D\u9762\u52A0\u4E86\u5355\u5F15\u53F7\uFF0C\u9632\u6B62\u88AB\u5F53\u6210\u516C\u5F0F\u3002");
       if (encSet.size && mode === "plain") notes.push("\u6587\u4EF6\u91CC\u52A0\u5BC6\u5B57\u6BB5\u662F\u660E\u6587\uFF0C\u7528\u5B8C\u8BF7\u5220\u9664\uFF0C\u4E0D\u8981\u5916\u4F20\u3002");
       return {
         kind: "export",
+        format,
         file: rel,
         absolutePath: target.full,
         rows,
-        bytes: fs.statSync(target.full).size,
+        bytes: fs2.statSync(target.full).size,
         columns,
         encryptedFields: encSet.size ? mode : void 0,
         pandas: `import pandas as pd
@@ -23624,7 +27949,7 @@ async function exportCancel(request) {
   if (done) {
     finishedExports.delete(id);
     try {
-      fs.unlinkSync(done.full);
+      fs2.unlinkSync(done.full);
     } catch {
     }
     return { cancelled: true, removed: true };

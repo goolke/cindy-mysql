@@ -7,6 +7,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.24.0",
+    "hyparquet-writer": "^0.18.9",
     "mysql2": "^3.11.0"
   }
 }

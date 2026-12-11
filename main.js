@@ -82,6 +82,7 @@ function buildParams(tool, args, conn, callId) {
       encryptParams: args.encrypt_params,
       encryptedMode: args.encrypted_fields,
       fileName: args.file_name,
+      format: args.format,
       bom: args.excel_bom === true,
       workdir: ctx.workdir,
       exportId: callId,
