@@ -6,8 +6,8 @@
   "icon": "assets/icon.png",
   "description": "让 AI 查询、修改和导出 MySQL 数据库，支持自动解密 AES 加密字段。数据库密码和字段密钥由 Cindy 加密保管，不会出现在对话里。",
   "whenToUse": "需要查询、统计、分析 MySQL 数据库里的数据，查看表结构，新增、更新、删除记录，修改表结构，或把查询结果导出成文件给 pandas 等脚本分析时找我",
-  "version": "1.8.0",
-  "releaseNotes": "mysql_export 新增 Parquet 格式（format: \"parquet\"）：文件自带字段类型，比 CSV 小、读得快，NULL 和空字符串分得清，适合几十万行以上的数据交给 pandas 分析。不传 format 时仍导出 CSV，其他功能与 1.7.1 相同。",
+  "version": "1.9.0",
+  "releaseNotes": "mysql_export 默认改为导出 Parquet：文件自带字段类型（日期、整数等读进 pandas 后保持原类型），比 CSV 小、读得快，NULL 和空字符串分得清。需要 CSV 时传 format:\"csv\"；传了 excel_bom 而没指定格式时也按 CSV 导出。其他功能与 1.8.0 相同。",
   "entry": "main.js",
   "command": "mysql",
   "settingsHtml": "settings.html",
@@ -122,7 +122,7 @@
     },
     {
       "name": "mysql_export",
-      "description": "把一条只读 SQL 的全部结果导出为 CSV 或 Parquet 文件，写入当前任务工作目录下的 exports/ 文件夹（自动建目录并放一个忽略全部内容的 .gitignore；同名不覆盖，自动加序号）。数据边查边写，不经过对话、不受 mysql_query 的行数限制，单次最长约 15 分钟、最多 2000 万行。只返回文件路径、行数、字段类型和一段可直接运行的 pandas 读取代码。需要用 pandas 做复杂分析、画图或处理大量明细时用它，然后在本机运行脚本读取该文件，只打印需要的统计结果；不要把整份文件内容读进对话。交给 pandas 分析、数据量大时优先用 format:\"parquet\"（自带类型、文件小、读得快，需要本机装有 pyarrow）；用户要用 Excel 打开或本机没有 pyarrow 时用 CSV。加密字段默认导出为明文，用完应提醒用户删除文件。",
+      "description": "把一条只读 SQL 的全部结果导出为文件（默认 Parquet，可选 CSV），写入当前任务工作目录下的 exports/ 文件夹（自动建目录并放一个忽略全部内容的 .gitignore；同名不覆盖，自动加序号）。数据边查边写，不经过对话、不受 mysql_query 的行数限制，单次最长约 15 分钟、最多 2000 万行。只返回文件路径、行数、字段类型和一段可直接运行的 pandas 读取代码。需要用 pandas 做复杂分析、画图或处理大量明细时用它，然后在本机运行脚本读取该文件，只打印需要的统计结果；不要把整份文件内容读进对话。Parquet 自带字段类型、文件小、读得快，读取需要本机装有 pyarrow（没有时先 pip install pyarrow）；用户要用 Excel 打开、要 CSV 文件或无法安装 pyarrow 时传 format:\"csv\"。加密字段默认导出为明文，用完应提醒用户删除文件。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -160,7 +160,7 @@
               "csv",
               "parquet"
             ],
-            "description": "文件格式：csv（默认）或 parquet。parquet 自带字段类型（整数、浮点、日期时间、二进制；DECIMAL 存为文本），区分 NULL 和空字符串，体积更小、读取更快"
+            "description": "文件格式：parquet（默认）或 csv。parquet 自带字段类型（整数、浮点、日期时间、二进制；DECIMAL 存为文本），区分 NULL 和空字符串，体积更小、读取更快；用户要用 Excel 打开或明确要 CSV 时用 csv"
           },
           "encrypted_fields": {
             "type": "string",
@@ -173,7 +173,7 @@
           },
           "excel_bom": {
             "type": "boolean",
-            "description": "仅当用户要用 Excel 直接打开 CSV 时传 true（加 UTF-8 BOM 防止中文乱码）；给 pandas 用或导出 parquet 时不要传"
+            "description": "仅当用户要用 Excel 直接打开 CSV 时传 true（加 UTF-8 BOM 防止中文乱码；没指定 format 时会按 CSV 导出）；给 pandas 用时不要传"
           }
         },
         "required": [

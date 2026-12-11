@@ -1274,7 +1274,8 @@ async function exportCsv(request) {
   const values = readValues(p);
   const encIdx = readEncryptParams(p, values);
   const mode = ['plain', 'masked', 'cipher'].includes(p.encryptedMode) ? p.encryptedMode : 'plain';
-  const format = p.format === undefined || p.format === null || p.format === '' ? 'csv' : p.format;
+  // 默认 Parquet；只要了 Excel BOM 没指定格式时按 CSV（BOM 只对 CSV 有意义）。
+  const format = p.format === undefined || p.format === null || p.format === '' ? (p.bom === true ? 'csv' : 'parquet') : p.format;
   if (format !== 'csv' && format !== 'parquet') throw new UserError('format 只能是 csv 或 parquet。');
   const parquet = format === 'parquet';
   const excelSafe = !parquet && p.bom === true;

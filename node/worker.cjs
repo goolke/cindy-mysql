@@ -27728,7 +27728,7 @@ async function exportCsv(request) {
   const values = readValues(p);
   const encIdx = readEncryptParams(p, values);
   const mode = ["plain", "masked", "cipher"].includes(p.encryptedMode) ? p.encryptedMode : "plain";
-  const format = p.format === void 0 || p.format === null || p.format === "" ? "csv" : p.format;
+  const format = p.format === void 0 || p.format === null || p.format === "" ? p.bom === true ? "csv" : "parquet" : p.format;
   if (format !== "csv" && format !== "parquet") throw new UserError("format \u53EA\u80FD\u662F csv \u6216 parquet\u3002");
   const parquet = format === "parquet";
   const excelSafe = !parquet && p.bom === true;
