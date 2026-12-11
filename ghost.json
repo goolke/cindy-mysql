@@ -6,8 +6,8 @@
   "icon": "assets/icon.png",
   "description": "让 AI 查询、修改和导出 MySQL 数据库，支持自动解密 AES 加密字段。数据库密码和字段密钥由 Cindy 加密保管，不会出现在对话里。",
   "whenToUse": "需要查询、统计、分析 MySQL 数据库里的数据，查看表结构，新增、更新、删除记录，修改表结构，或把查询结果导出成文件给 pandas 等脚本分析时找我",
-  "version": "1.9.0",
-  "releaseNotes": "mysql_export 默认改为导出 Parquet：文件自带字段类型（日期、整数等读进 pandas 后保持原类型），比 CSV 小、读得快，NULL 和空字符串分得清。需要 CSV 时传 format:\"csv\"；传了 excel_bom 而没指定格式时也按 CSV 导出。其他功能与 1.8.0 相同。",
+  "version": "1.10.0",
+  "releaseNotes": "mysql_execute 支持建事件、存储过程、函数和触发器时使用 BEGIN … END 多语句过程体（CREATE / ALTER EVENT、CREATE PROCEDURE / FUNCTION / TRIGGER），可以直接建定时执行的数据库事件；不需要也不能写 DELIMITER。其他语句仍然一次只能执行一条，账号和权限管理语句（包括写在过程体里的）照旧拒绝。其他功能与 1.9.0 相同。",
   "entry": "main.js",
   "command": "mysql",
   "settingsHtml": "settings.html",
@@ -86,7 +86,7 @@
     },
     {
       "name": "mysql_execute",
-      "description": "执行一条会修改数据库的 SQL（INSERT / UPDATE / DELETE / REPLACE / CREATE / ALTER / DROP 等），立即生效（自动提交）。返回 affectedRows、changedRows、insertId。写入或按条件匹配加密字段时，把明文放进 params 并用 encrypt_params 标出下标，插件会用字段密钥加密，不要在 SQL 里写 AES_ENCRYPT。UPDATE / DELETE 前先用 mysql_query 以相同 WHERE 条件 COUNT 影响行数，并在回复里说明改了多少行；不带 WHERE 的 UPDATE / DELETE 以及 DROP / TRUNCATE 只在用户或任务指令明确要求时执行。不允许账号和权限管理语句（ALTER/CREATE USER、SET PASSWORD、GRANT、REVOKE 等）。返回 MYSQL_UNKNOWN_OUTCOME 时修改可能已执行，先查询确认再决定是否重试。只查数据请用 mysql_query。",
+      "description": "执行一条会修改数据库的 SQL（INSERT / UPDATE / DELETE / REPLACE / CREATE / ALTER / DROP 等），立即生效（自动提交）。返回 affectedRows、changedRows、insertId。写入或按条件匹配加密字段时，把明文放进 params 并用 encrypt_params 标出下标，插件会用字段密钥加密，不要在 SQL 里写 AES_ENCRYPT。UPDATE / DELETE 前先用 mysql_query 以相同 WHERE 条件 COUNT 影响行数，并在回复里说明改了多少行；不带 WHERE 的 UPDATE / DELETE 以及 DROP / TRUNCATE 只在用户或任务指令明确要求时执行。不允许账号和权限管理语句（ALTER/CREATE USER、SET PASSWORD、GRANT、REVOKE 等）。一次只能执行一条语句；建事件、存储过程、函数、触发器（CREATE / ALTER EVENT，CREATE PROCEDURE / FUNCTION / TRIGGER）时过程体可以写 BEGIN … END，里面照常用分号，整段作为一次调用传入，不要写 DELIMITER。建事件前用 mysql_query 查 @@event_scheduler 确认调度已开启，并在回复里说明事件名、执行周期和做什么。返回 MYSQL_UNKNOWN_OUTCOME 时修改可能已执行，先查询确认再决定是否重试。只查数据请用 mysql_query。",
       "parameters": {
         "type": "object",
         "properties": {

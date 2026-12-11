@@ -923,6 +923,11 @@ async function query(request) {
 
 // 改密码、建账号、授权等会让 AI 获得或改变数据库凭证，一律拒绝。
 const ACCOUNT_STATEMENT = /\b(ALTER|CREATE|DROP|RENAME)\s+USER\b|^\s*\(*\s*SET\s+(PASSWORD|DEFAULT\s+ROLE|ROLE)\b|\bGRANT\b|\bREVOKE\b|\bIDENTIFIED\s+(BY|WITH)\b|\b(CREATE|DROP)\s+ROLE\b|\bFLUSH\s+PRIVILEGES\b/i;
+// 过程体里任意位置的 SET PASSWORD / SET ROLE 也拦下（上面那条只看语句开头）。
+const ACCOUNT_STATEMENT_IN_BODY = /\bSET\s+(PASSWORD|DEFAULT\s+ROLE|ROLE)\b/i;
+// 允许过程体带分号的语句：CREATE / ALTER [DEFINER=…] EVENT | PROCEDURE | FUNCTION | TRIGGER。
+// 输入是 stripComments 之后的文本，引号里的内容已被清空成 `` / '' / ""。
+const COMPOUND_DDL = /^(?:CREATE(?:\s+OR\s+REPLACE)?|ALTER)\s+(?:DEFINER\s*=\s*(?:CURRENT_USER(?:\s*\(\s*\))?|(?:``|''|""|[\w.$-]+)(?:\s*@\s*(?:``|''|""|[\w.%$-]+))?)\s+)?(?:SQL\s+SECURITY\s+(?:DEFINER|INVOKER)\s+)?(?:AGGREGATE\s+)?(?:EVENT|PROCEDURE|FUNCTION|TRIGGER)\b/i;
 
 async function execute(request) {
   const sql = request.params && request.params.sql;
@@ -931,8 +936,14 @@ async function execute(request) {
   const encIdx = readEncryptParams(request.params, values);
   if (/\/\*[!+]/.test(sql)) throw new UserError('不允许使用 /*! ... */ 这类可执行注释，请去掉后重试。');
   const body = stripComments(sql).trim().replace(/;\s*$/, '');
-  if (body.includes(';')) throw new UserError('一次只能执行一条 SQL，请拆开分别调用。');
-  if (ACCOUNT_STATEMENT.test(body)) {
+  if (/^DELIMITER\b/i.test(body)) {
+    throw new UserError('DELIMITER 是 mysql 命令行客户端的写法，这里不需要：直接写 CREATE … BEGIN … END（过程体内照常用分号），去掉 DELIMITER 行和结尾的 $$ 或 // 后重试。');
+  }
+  // 建事件、存储过程、函数、触发器时，过程体（BEGIN … END）里本来就有分号，整段仍是一条语句；
+  // 连接关闭了 multipleStatements，服务器只会把它当一条语句解析，后面夹带别的语句会直接报语法错误。
+  const compound = COMPOUND_DDL.test(body);
+  if (!compound && body.includes(';')) throw new UserError('一次只能执行一条 SQL，请拆开分别调用。（建事件、存储过程、函数、触发器时，BEGIN … END 里可以有分号。）');
+  if (ACCOUNT_STATEMENT.test(body) || (compound && ACCOUNT_STATEMENT_IN_BODY.test(body))) {
     throw new UserError('插件不允许执行账号和权限管理语句（ALTER/CREATE/DROP/RENAME USER、SET PASSWORD、GRANT、REVOKE、角色管理等），这类操作请由数据库管理员处理。如果只是列名或表名恰好叫 user、grant 等，请给它加上反引号（如 `user`）后重试。', 'FORBIDDEN_STATEMENT');
   }
   return withConnection(request, async (c, conn) => {

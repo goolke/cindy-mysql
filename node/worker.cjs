@@ -27379,6 +27379,8 @@ async function query(request) {
   }, "read");
 }
 var ACCOUNT_STATEMENT = /\b(ALTER|CREATE|DROP|RENAME)\s+USER\b|^\s*\(*\s*SET\s+(PASSWORD|DEFAULT\s+ROLE|ROLE)\b|\bGRANT\b|\bREVOKE\b|\bIDENTIFIED\s+(BY|WITH)\b|\b(CREATE|DROP)\s+ROLE\b|\bFLUSH\s+PRIVILEGES\b/i;
+var ACCOUNT_STATEMENT_IN_BODY = /\bSET\s+(PASSWORD|DEFAULT\s+ROLE|ROLE)\b/i;
+var COMPOUND_DDL = /^(?:CREATE(?:\s+OR\s+REPLACE)?|ALTER)\s+(?:DEFINER\s*=\s*(?:CURRENT_USER(?:\s*\(\s*\))?|(?:``|''|""|[\w.$-]+)(?:\s*@\s*(?:``|''|""|[\w.%$-]+))?)\s+)?(?:SQL\s+SECURITY\s+(?:DEFINER|INVOKER)\s+)?(?:AGGREGATE\s+)?(?:EVENT|PROCEDURE|FUNCTION|TRIGGER)\b/i;
 async function execute(request) {
   const sql = request.params && request.params.sql;
   assertSqlShape(sql);
@@ -27386,8 +27388,12 @@ async function execute(request) {
   const encIdx = readEncryptParams(request.params, values);
   if (/\/\*[!+]/.test(sql)) throw new UserError("\u4E0D\u5141\u8BB8\u4F7F\u7528 /*! ... */ \u8FD9\u7C7B\u53EF\u6267\u884C\u6CE8\u91CA\uFF0C\u8BF7\u53BB\u6389\u540E\u91CD\u8BD5\u3002");
   const body = stripComments(sql).trim().replace(/;\s*$/, "");
-  if (body.includes(";")) throw new UserError("\u4E00\u6B21\u53EA\u80FD\u6267\u884C\u4E00\u6761 SQL\uFF0C\u8BF7\u62C6\u5F00\u5206\u522B\u8C03\u7528\u3002");
-  if (ACCOUNT_STATEMENT.test(body)) {
+  if (/^DELIMITER\b/i.test(body)) {
+    throw new UserError("DELIMITER \u662F mysql \u547D\u4EE4\u884C\u5BA2\u6237\u7AEF\u7684\u5199\u6CD5\uFF0C\u8FD9\u91CC\u4E0D\u9700\u8981\uFF1A\u76F4\u63A5\u5199 CREATE \u2026 BEGIN \u2026 END\uFF08\u8FC7\u7A0B\u4F53\u5185\u7167\u5E38\u7528\u5206\u53F7\uFF09\uFF0C\u53BB\u6389 DELIMITER \u884C\u548C\u7ED3\u5C3E\u7684 $$ \u6216 // \u540E\u91CD\u8BD5\u3002");
+  }
+  const compound = COMPOUND_DDL.test(body);
+  if (!compound && body.includes(";")) throw new UserError("\u4E00\u6B21\u53EA\u80FD\u6267\u884C\u4E00\u6761 SQL\uFF0C\u8BF7\u62C6\u5F00\u5206\u522B\u8C03\u7528\u3002\uFF08\u5EFA\u4E8B\u4EF6\u3001\u5B58\u50A8\u8FC7\u7A0B\u3001\u51FD\u6570\u3001\u89E6\u53D1\u5668\u65F6\uFF0CBEGIN \u2026 END \u91CC\u53EF\u4EE5\u6709\u5206\u53F7\u3002\uFF09");
+  if (ACCOUNT_STATEMENT.test(body) || compound && ACCOUNT_STATEMENT_IN_BODY.test(body)) {
     throw new UserError("\u63D2\u4EF6\u4E0D\u5141\u8BB8\u6267\u884C\u8D26\u53F7\u548C\u6743\u9650\u7BA1\u7406\u8BED\u53E5\uFF08ALTER/CREATE/DROP/RENAME USER\u3001SET PASSWORD\u3001GRANT\u3001REVOKE\u3001\u89D2\u8272\u7BA1\u7406\u7B49\uFF09\uFF0C\u8FD9\u7C7B\u64CD\u4F5C\u8BF7\u7531\u6570\u636E\u5E93\u7BA1\u7406\u5458\u5904\u7406\u3002\u5982\u679C\u53EA\u662F\u5217\u540D\u6216\u8868\u540D\u6070\u597D\u53EB user\u3001grant \u7B49\uFF0C\u8BF7\u7ED9\u5B83\u52A0\u4E0A\u53CD\u5F15\u53F7\uFF08\u5982 `user`\uFF09\u540E\u91CD\u8BD5\u3002", "FORBIDDEN_STATEMENT");
   }
   return withConnection(request, async (c, conn) => {
