@@ -1008,9 +1008,17 @@ async function decryptCheck(request) {
 // ---------- 导出到文件（给 pandas 等本地脚本用，数据不经过对话）----------
 
 const EXPORT_MAX_ROWS = 20000000;
-const EXPORT_TIMEOUT_MS = 14 * 60 * 1000;
-const PROGRESS_EVERY_MS = 20000;
-const activeExports = new Map(); // exportId -> abort()
+const DEFAULT_EXPORT_TIMEOUT_MINUTES = 120;
+const MAX_EXPORT_TIMEOUT_MINUTES = 240;
+const DEFAULT_EXPORT_WAIT_SECONDS = 45;
+const MAX_EXPORT_WAIT_SECONDS = 100;
+const MAX_CONCURRENT_EXPORTS = 4;
+const EXPORT_JOB_TTL_MS = 2 * 60 * 60 * 1000;
+const PROGRESS_EVERY_MS = 15000;
+const pendingExportAborts = new Map(); // 首次调用建连阶段：exportId -> abort()
+const exportJobs = new Map(); // jobId -> job
+const callIdToJobId = new Map(); // 首次调用 exportId -> jobId
+const activeTempPaths = new Set(); // 正在写入的 .part 绝对路径，防误清理
 
 const T = mysql.Types;
 const INT_TYPES = new Set([T.TINY, T.SHORT, T.LONG, T.INT24, T.LONGLONG, T.YEAR]);
@@ -1046,8 +1054,8 @@ function csvField(value, excelSafe) {
 // 类型尽量和 CSV 的 pandas 读法一致：整数 → INT64，浮点 → DOUBLE，日期时间 → 不带时区的 TIMESTAMP(微秒)，
 // DECIMAL 和加密字段 → 文本，二进制列 → 原始字节。NULL 和空字符串在 Parquet 里是区分开的。
 
-const PARQUET_GROUP_ROWS = 100000;
-const PARQUET_GROUP_BYTES = 64 * 1024 * 1024; // 估算值，宽文本列时提前写一个行组，控制内存
+const PARQUET_GROUP_ROWS = 50000;
+const PARQUET_GROUP_BYTES = 32 * 1024 * 1024; // 估算值，宽文本列时提前写一个行组，控制内存与单次编码耗时
 const BINARY_TYPES = new Set([T.STRING, T.VAR_STRING, T.VARCHAR, T.BLOB, T.TINY_BLOB, T.MEDIUM_BLOB, T.LONG_BLOB, T.BIT, T.GEOMETRY]);
 const BINARY_CHARSET = 63;
 const MYSQL_DATETIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?$/;
@@ -1153,7 +1161,11 @@ function createParquetSink(fd, names, kinds) {
         bytes += typeof c === 'string' ? c.length * 2 : c && c.length !== undefined ? c.length : 8;
       }
       buffered++;
-      if (buffered >= PARQUET_GROUP_ROWS || bytes >= PARQUET_GROUP_BYTES) flushGroup();
+      if (buffered >= PARQUET_GROUP_ROWS || bytes >= PARQUET_GROUP_BYTES) {
+        flushGroup();
+        return true;
+      }
+      return false;
     },
     finish() {
       flushGroup();
@@ -1230,13 +1242,14 @@ function finalizeTemp(dir, base, claimed) {
   }
 }
 
-// 清理一小时前遗留的 .part（进程被强制结束时可能留下），它们可能含明文。
+// 清理一小时前遗留的 .part（进程被强制结束时可能留下），跳过当前仍在写入的导出临时文件。
 function cleanStaleParts(dir) {
   try {
     const cutoff = Date.now() - 60 * 60 * 1000;
     for (const f of fs.readdirSync(dir)) {
       if (!f.endsWith('.csv.part') && !f.endsWith('.parquet.part')) continue;
       const full = path.join(dir, f);
+      if (activeTempPaths.has(full)) continue;
       const st = fs.lstatSync(full);
       if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(full);
     }
@@ -1274,74 +1287,168 @@ function dedupeNames(names) {
 }
 
 function sendProgress(exportId, rows) {
+  if (!exportId) return;
   reply({ jsonrpc: '2.0', method: 'export/progress', params: { exportId, rows } });
 }
 
-async function exportCsv(request) {
-  const p = request.params || {};
-  const sql = p.sql;
-  assertSqlShape(sql);
-  assertReadOnly(sql, 'mysql_export');
-  const values = readValues(p);
-  const encIdx = readEncryptParams(p, values);
-  const mode = ['plain', 'masked', 'cipher'].includes(p.encryptedMode) ? p.encryptedMode : 'plain';
-  // 默认 Parquet；只要了 Excel BOM 没指定格式时按 CSV（BOM 只对 CSV 有意义）。
-  const format = p.format === undefined || p.format === null || p.format === '' ? (p.bom === true ? 'csv' : 'parquet') : p.format;
-  if (format !== 'csv' && format !== 'parquet') throw new UserError('format 只能是 csv 或 parquet。');
-  const parquet = format === 'parquet';
-  const excelSafe = !parquet && p.bom === true;
-  const workdir = typeof p.workdir === 'string' ? p.workdir : '';
-  if (!workdir || !path.isAbsolute(workdir) || !fs.existsSync(workdir)) {
-    throw new UserError('拿不到当前任务的本地工作目录，无法导出文件。', 'NO_WORKDIR');
+function readWaitSeconds(params) {
+  const raw = params && params.waitSeconds;
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_EXPORT_WAIT_SECONDS;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 0) {
+    throw new UserError(`wait_seconds 必须是 0–${MAX_EXPORT_WAIT_SECONDS} 之间的数字。`);
   }
-  const exportId = typeof p.exportId === 'string' ? p.exportId : null;
-  // 先登记取消入口：连接建立前到达的取消也能生效。
-  const state = { cancelled: false, abortQuery: null };
-  if (exportId) {
-    activeExports.set(exportId, () => {
-      state.cancelled = true;
-      if (state.abortQuery) state.abortQuery();
-    });
+  return Math.min(MAX_EXPORT_WAIT_SECONDS, Math.floor(v));
+}
+
+function readTimeoutMinutes(params) {
+  const raw = params && params.timeoutMinutes;
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_EXPORT_TIMEOUT_MINUTES;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 1) {
+    throw new UserError(`timeout_minutes 必须是 1–${MAX_EXPORT_TIMEOUT_MINUTES} 之间的整数。`);
   }
-  const checkCancelled = () => {
-    if (state.cancelled) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+  return Math.min(MAX_EXPORT_TIMEOUT_MINUTES, Math.floor(v));
+}
+
+function pruneExportJobs() {
+  const now = Date.now();
+  for (const [id, job] of exportJobs) {
+    if (job.settled && job.finishedAt && now - job.finishedAt > EXPORT_JOB_TTL_MS) {
+      exportJobs.delete(id);
+      if (job.callId && callIdToJobId.get(job.callId) === id) callIdToJobId.delete(job.callId);
+    }
+  }
+}
+
+function runningExportJobs() {
+  const list = [];
+  for (const job of exportJobs.values()) {
+    if (job.status === 'running') list.push(job);
+  }
+  return list;
+}
+
+function wakeJobWaiters(job) {
+  const list = Array.from(job.waiters);
+  job.waiters.clear();
+  for (const fn of list) {
+    try { fn(); } catch { /* ignore */ }
+  }
+}
+
+function waitJob(job, waitMs, callId) {
+  if (job.settled || waitMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      job.waiters.delete(finish);
+      if (callId) job.progressCallIds.delete(callId);
+      resolve();
+    };
+    const timer = setTimeout(finish, waitMs);
+    job.waiters.add(finish);
+    if (callId) job.progressCallIds.add(callId);
+  });
+}
+
+function formatRunningPayload(job) {
+  const elapsedSeconds = Math.max(0, Math.round((Date.now() - job.startedAt) / 1000));
+  const rowsPerSecond = elapsedSeconds > 0 ? Math.round(job.rows / elapsedSeconds) : undefined;
+  return {
+    kind: 'export_running',
+    job_id: job.id,
+    status: 'running',
+    format: job.format,
+    rows: job.rows,
+    elapsedSeconds,
+    rowsPerSecond,
+    timeoutMinutes: job.timeoutMinutes,
+    note: `导出仍在后台进行，不会因工具超时中断。请调用 mysql_export_status(job_id="${job.id}") 继续等待完成或查看进度（默认最多等待 ${DEFAULT_EXPORT_WAIT_SECONDS} 秒），传 action:"cancel" 可取消。`,
+  };
+}
+
+function formatCancelledPayload(job) {
+  const endAt = job.finishedAt || Date.now();
+  const elapsedSeconds = Math.max(0, Math.round((endAt - job.startedAt) / 1000));
+  return {
+    kind: 'export_cancelled',
+    job_id: job.id,
+    status: 'cancelled',
+    format: job.format,
+    rows: job.rows,
+    elapsedSeconds,
+    note: '导出已取消，未生成文件。',
+  };
+}
+
+function jobSummary(job) {
+  const endAt = job.finishedAt || Date.now();
+  const elapsedSeconds = Math.max(0, Math.round((endAt - job.startedAt) / 1000));
+  return {
+    job_id: job.id,
+    status: job.status,
+    format: job.format,
+    rows: job.rows,
+    elapsedSeconds,
+    file: job.result ? job.result.file : undefined,
+    error: job.error ? job.error.message : undefined,
+  };
+}
+
+function startBackgroundExport(job, ctx) {
+  const {
+    c, conn, sql, bound, crypt, mode, format, parquet, excelSafe, dir, base, claimed, timeoutMs,
+  } = ctx;
+  activeTempPaths.add(claimed.tmp);
+
+  let fields = [];
+  let encSet = new Set();
+  let dateSet = new Set();
+  let failures = 0;
+  let capped = false;
+  let kinds = [];
+  let sink = null; // Parquet
+  let fdOpen = true;
+  const closeFd = () => { if (fdOpen) { fdOpen = false; fs.closeSync(claimed.fd); } };
+  const out = parquet ? null : fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: 'utf8' });
+  let abortQuery = null;
+
+  job.abort = () => {
+    if (job.settled) return;
+    job.cancelRequested = true;
+    if (abortQuery) abortQuery();
   };
 
-  try {
-    return await withConnection(request, async (c, conn) => {
-    checkCancelled();
-    const crypt = (await prepareCrypt(c, conn, request, encIdx.length > 0)) || { rules: conn.encrypted, cipher: null };
-    const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
-    checkCancelled();
+  // 无论有没有新行，都定时向当前正在等待的调用发送进度心跳，避免慢查询出首行前被判静默。
+  const ticker = setInterval(() => {
+    for (const cid of job.progressCallIds) sendProgress(cid, job.rows);
+  }, PROGRESS_EVERY_MS);
 
-    const dir = ensureExportDir(workdir);
-    const base = safeFileName(p.fileName);
-    const claimed = claimTemp(dir, base, format);
-
-    let fields = [];
-    let encSet = new Set();
-    let dateSet = new Set();
-    let rows = 0;
-    let failures = 0;
-    let capped = false;
-    let kinds = [];
-    let sink = null; // Parquet
-    let fdOpen = true;
-    const closeFd = () => { if (fdOpen) { fdOpen = false; fs.closeSync(claimed.fd); } };
-    const out = parquet ? null : fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: 'utf8' });
-    // 无论有没有新行，都定时报进度，让宿主知道导出还活着（慢查询出第一行前也一样）。
-    const ticker = setInterval(() => sendProgress(exportId, rows), PROGRESS_EVERY_MS);
-
+  (async () => {
+    let hardTimer = null;
     try {
-      try { await runSimple(c, `SET SESSION max_execution_time = ${EXPORT_TIMEOUT_MS}`); } catch { /* 忽略 */ }
+      try { await runSimple(c, `SET SESSION max_execution_time = ${timeoutMs}`); } catch { /* 忽略 */ }
+      try { await runSimple(c, 'SET SESSION net_write_timeout = 600'); } catch { /* 忽略 */ }
       await runSimple(c, 'START TRANSACTION READ ONLY');
-      checkCancelled();
+      if (job.cancelRequested) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
       if (excelSafe) out.write('\ufeff');
+
       await new Promise((resolve, reject) => {
         let finished = false;
-        const fail = (err) => { if (!finished) { finished = true; closeQuietly(c); reject(err); } };
+        const fail = (err) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(hardTimer);
+          closeQuietly(c);
+          reject(err);
+        };
         const end = parquet
           ? () => {
+            clearTimeout(hardTimer);
             try {
               if (!sink) throw new UserError('这条语句没有返回结果集，无法导出。');
               sink.finish();
@@ -1349,12 +1456,24 @@ async function exportCsv(request) {
               resolve();
             } catch (err) { reject(err); }
           }
-          : () => out.end((err) => (err ? reject(err) : resolve()));
+          : () => {
+            clearTimeout(hardTimer);
+            out.end((err) => (err ? reject(err) : resolve()));
+          };
         if (out) out.on('error', fail);
-        state.abortQuery = () => fail(new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED'));
-        const q = c.query({ sql, values: bound, timeout: EXPORT_TIMEOUT_MS, rowsAsArray: true });
+        abortQuery = () => fail(new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED'));
+        if (job.cancelRequested) { abortQuery(); return; }
+
+        hardTimer = setTimeout(() => {
+          fail(new UserError(
+            `导出已超过 ${job.timeoutMinutes} 分钟上限，已停止。可以按时间或主键 ID 分段导出，或在 mysql_export 中调大 timeout_minutes（最高 ${MAX_EXPORT_TIMEOUT_MINUTES} 分钟）。`,
+            'EXPORT_TIMEOUT',
+          ));
+        }, timeoutMs);
+
+        const q = c.query({ sql, values: bound, timeout: timeoutMs, rowsAsArray: true });
         q.on('fields', (f) => {
-          if (fields.length) return; // 只导出第一个结果集
+          if (finished || fields.length) return; // 只导出第一个结果集
           fields = Array.isArray(f) ? f : [];
           encSet = new Set(fields.map((x, i) => (ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1)).filter((i) => i >= 0));
           if (encSet.size && !crypt.cipher && mode !== 'cipher') {
@@ -1372,7 +1491,7 @@ async function exportCsv(request) {
         });
         q.on('result', (row) => {
           if (finished || !Array.isArray(row) || row.length !== fields.length) return;
-          if (rows >= EXPORT_MAX_ROWS) {
+          if (job.rows >= EXPORT_MAX_ROWS) {
             capped = true;
             finished = true;
             closeQuietly(c);
@@ -1388,103 +1507,304 @@ async function exportCsv(request) {
           for (const i of dateSet) {
             if (typeof row[i] === 'string' && row[i].startsWith('0000-00-00')) row[i] = null; // 零日期写成空值
           }
-          rows++;
+          job.rows++;
           if (parquet) {
-            try { sink.push(row); } catch (err) { fail(err); }
+            try {
+              // 每完成一个行组的同步编码后让出事件循环，保证进度心跳、状态查询与取消指令及时响应。
+              if (sink.push(row)) {
+                c.pause();
+                setImmediate(() => { if (!finished) c.resume(); });
+              }
+            } catch (err) {
+              fail(err);
+            }
             return;
           }
           if (!out.write(row.map((v) => csvField(v, excelSafe)).join(',') + '\n')) {
             c.pause();
-            out.once('drain', () => c.resume());
+            out.once('drain', () => { if (!finished) c.resume(); });
           }
         });
         q.on('error', fail);
         q.on('end', () => { if (!finished) { finished = true; end(); } });
       });
-      checkCancelled(); // 查询刚结束、尚未落盘时到达的取消
+
+      if (job.cancelRequested) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+
+      const target = finalizeTemp(dir, base, claimed);
+      const headerNames = dedupeNames(fields.map((f) => f.name));
+      const columns = fields.map((f, i) => ({
+        name: headerNames[i],
+        type: parquet ? parquetPandasType(kinds[i], f, encSet.has(i)) : pandasType(f, encSet.has(i)),
+        encrypted: encSet.has(i) || undefined,
+      }));
+      const rel = path.posix.join('exports', target.name);
+      let snippet;
+      if (parquet) {
+        snippet = `pd.read_parquet(${JSON.stringify(rel)}, dtype_backend="numpy_nullable")`;
+      } else {
+        const dtype = {};
+        const dates = [];
+        for (const col of columns) {
+          if (col.type === 'datetime') dates.push(col.name);
+          else dtype[col.name] = col.type;
+        }
+        snippet = `pd.read_csv(${JSON.stringify(rel)}, dtype=${JSON.stringify(dtype)}, parse_dates=${JSON.stringify(dates)}, keep_default_na=False, na_values=[""])`;
+      }
+      const notes = [];
+      if (capped) notes.push(`超过 ${EXPORT_MAX_ROWS} 行，只导出了前 ${EXPORT_MAX_ROWS} 行，请按时间或 ID 分段导出。`);
+      if (failures) notes.push(`有 ${failures} 个加密值没能解密，已写成 [解密失败]。`);
+      if (headerNames.some((n, i) => n !== fields[i].name)) notes.push('结果里有重名列，已在文件中改名为 列名_2、列名_3。');
+      if (parquet) {
+        notes.push('Parquet 文件已带好字段类型：NULL 读入后是缺失值，空字符串保持为空字符串；日期时间不带时区；零日期写成了空值。读取需要本机装有 pyarrow（pip install pyarrow），dtype_backend 需要 pandas 2.0 以上，旧版 pandas 去掉这个参数即可。');
+        if (sink && sink.badDates) notes.push(`有 ${sink.badDates} 个日期值无法识别（如月份或日期为 0），写成了空值。`);
+        if (columns.some((col, i) => DECIMAL_TYPES.has(fields[i].columnType) && !col.encrypted)) notes.push('DECIMAL 列按文本保存以保证精确，计算前用 pd.to_numeric 或 decimal.Decimal 转换。');
+      } else {
+        notes.push('NULL 和空字符串在文件里都是空值，读入后都是 NaN；零日期 0000-00-00 写成了空值。');
+      }
+      if (excelSafe) notes.push('Excel 模式下以 = + - @ 开头的值前面加了单引号，防止被当成公式。');
+      if (encSet.size && mode === 'plain') notes.push('文件里加密字段是明文，用完请删除，不要外传。');
+
+      job.finishedAt = Date.now();
+      const elapsedSeconds = Math.max(0, Math.round((job.finishedAt - job.startedAt) / 1000));
+      job.status = 'completed';
+      job.result = {
+        kind: 'export',
+        job_id: job.id,
+        format,
+        file: rel,
+        absolutePath: target.full,
+        rows: job.rows,
+        bytes: fs.statSync(target.full).size,
+        elapsedSeconds,
+        columns,
+        encryptedFields: encSet.size ? mode : undefined,
+        pandas: `import pandas as pd\ndf = ${snippet}`,
+        note: notes.join(' '),
+      };
     } catch (err) {
       if (out) out.destroy();
       else { try { closeFd(); } catch { /* ignore */ } }
       try { fs.unlinkSync(claimed.tmp); } catch { /* ignore */ }
-      throw state.cancelled ? new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED') : err;
-    } finally {
-      clearInterval(ticker);
-      state.abortQuery = null;
-    }
-    const target = finalizeTemp(dir, base, claimed);
-    if (exportId) rememberFinished(exportId, target.full);
-
-    const headerNames = dedupeNames(fields.map((f) => f.name));
-    const columns = fields.map((f, i) => ({
-      name: headerNames[i],
-      type: parquet ? parquetPandasType(kinds[i], f, encSet.has(i)) : pandasType(f, encSet.has(i)),
-      encrypted: encSet.has(i) || undefined,
-    }));
-    const rel = path.posix.join('exports', target.name);
-    let snippet;
-    if (parquet) {
-      snippet = `pd.read_parquet(${JSON.stringify(rel)}, dtype_backend="numpy_nullable")`;
-    } else {
-      const dtype = {};
-      const dates = [];
-      for (const col of columns) {
-        if (col.type === 'datetime') dates.push(col.name);
-        else dtype[col.name] = col.type;
+      job.finishedAt = Date.now();
+      if (job.cancelRequested) {
+        job.status = 'cancelled';
+      } else {
+        job.status = 'failed';
+        job.error = friendlyError(err, conn, 'read');
       }
-      snippet = `pd.read_csv(${JSON.stringify(rel)}, dtype=${JSON.stringify(dtype)}, parse_dates=${JSON.stringify(dates)}, keep_default_na=False, na_values=[""])`;
+    } finally {
+      clearTimeout(hardTimer);
+      clearInterval(ticker);
+      abortQuery = null;
+      activeTempPaths.delete(claimed.tmp);
+      closeQuietly(c);
+      job.settled = true;
+      wakeJobWaiters(job);
     }
-    const notes = [];
-    if (capped) notes.push(`超过 ${EXPORT_MAX_ROWS} 行，只导出了前 ${EXPORT_MAX_ROWS} 行，请按时间或 ID 分段导出。`);
-    if (failures) notes.push(`有 ${failures} 个加密值没能解密，已写成 [解密失败]。`);
-    if (headerNames.some((n, i) => n !== fields[i].name)) notes.push('结果里有重名列，已在文件中改名为 列名_2、列名_3。');
-    if (parquet) {
-      notes.push('Parquet 文件已带好字段类型：NULL 读入后是缺失值，空字符串保持为空字符串；日期时间不带时区；零日期写成了空值。读取需要本机装有 pyarrow（pip install pyarrow），dtype_backend 需要 pandas 2.0 以上，旧版 pandas 去掉这个参数即可。');
-      if (sink && sink.badDates) notes.push(`有 ${sink.badDates} 个日期值无法识别（如月份或日期为 0），写成了空值。`);
-      if (columns.some((col, i) => DECIMAL_TYPES.has(fields[i].columnType) && !col.encrypted)) notes.push('DECIMAL 列按文本保存以保证精确，计算前用 pd.to_numeric 或 decimal.Decimal 转换。');
-    } else {
-      notes.push('NULL 和空字符串在文件里都是空值，读入后都是 NaN；零日期 0000-00-00 写成了空值。');
-    }
-    if (excelSafe) notes.push('Excel 模式下以 = + - @ 开头的值前面加了单引号，防止被当成公式。');
-    if (encSet.size && mode === 'plain') notes.push('文件里加密字段是明文，用完请删除，不要外传。');
-    return {
-      kind: 'export',
+  })();
+}
+
+async function exportCsv(request) {
+  pruneExportJobs();
+  const p = request.params || {};
+  const sql = p.sql;
+  assertSqlShape(sql);
+  assertReadOnly(sql, 'mysql_export');
+  const values = readValues(p);
+  const encIdx = readEncryptParams(p, values);
+  const waitSeconds = readWaitSeconds(p);
+  const timeoutMinutes = readTimeoutMinutes(p);
+  const timeoutMs = timeoutMinutes * 60 * 1000;
+  const mode = ['plain', 'masked', 'cipher'].includes(p.encryptedMode) ? p.encryptedMode : 'plain';
+  // 默认 Parquet；只要了 Excel BOM 没指定格式时按 CSV（BOM 只对 CSV 有意义）。
+  const format = p.format === undefined || p.format === null || p.format === '' ? (p.bom === true ? 'csv' : 'parquet') : p.format;
+  if (format !== 'csv' && format !== 'parquet') throw new UserError('format 只能是 csv 或 parquet。');
+  const parquet = format === 'parquet';
+  const excelSafe = !parquet && p.bom === true;
+  const workdir = typeof p.workdir === 'string' ? p.workdir : '';
+  if (!workdir || !path.isAbsolute(workdir) || !fs.existsSync(workdir)) {
+    throw new UserError('拿不到当前任务的本地工作目录，无法导出文件。', 'NO_WORKDIR');
+  }
+
+  const running = runningExportJobs();
+  if (running.length >= MAX_CONCURRENT_EXPORTS) {
+    const ids = running.map((j) => j.id).join('、');
+    throw new UserError(`当前已有 ${running.length} 个后台导出任务正在运行（${ids}），请先用 mysql_export_status 等待完成或取消后再启动新的导出。`, 'TOO_MANY_EXPORTS');
+  }
+
+  const conn = readConnParams(p);
+  const password = readPassword(request);
+  const exportId = typeof p.exportId === 'string' ? p.exportId : null;
+  let cancelled = false;
+  let c = null;
+  let claimed = null;
+  let handedOff = false;
+
+  if (exportId) {
+    pendingExportAborts.set(exportId, () => {
+      cancelled = true;
+      closeQuietly(c);
+    });
+  }
+  const checkCancelled = () => {
+    if (cancelled) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+  };
+
+  try {
+    c = await openConnection(conn, password);
+    checkCancelled();
+    await normalizeSqlMode(c);
+    checkCancelled();
+    const crypt = (await prepareCrypt(c, conn, request, encIdx.length > 0)) || { rules: conn.encrypted, cipher: null };
+    const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
+    checkCancelled();
+
+    const dir = ensureExportDir(workdir);
+    const base = safeFileName(p.fileName);
+    claimed = claimTemp(dir, base, format);
+
+    const jobId = 'exp_' + nodeCrypto.randomBytes(6).toString('hex');
+    const job = {
+      id: jobId,
+      callId: exportId,
+      status: 'running',
       format,
-      file: rel,
-      absolutePath: target.full,
-      rows,
-      bytes: fs.statSync(target.full).size,
-      columns,
-      encryptedFields: encSet.size ? mode : undefined,
-      pandas: `import pandas as pd\ndf = ${snippet}`,
-      note: notes.join(' '),
+      rows: 0,
+      startedAt: Date.now(),
+      finishedAt: null,
+      timeoutMinutes,
+      result: null,
+      error: null,
+      settled: false,
+      delivered: false,
+      cancelRequested: false,
+      abort: null,
+      waiters: new Set(),
+      progressCallIds: new Set(),
     };
-    }, 'read');
+    exportJobs.set(jobId, job);
+    if (exportId) {
+      callIdToJobId.set(exportId, jobId);
+      pendingExportAborts.delete(exportId);
+    }
+
+    handedOff = true;
+    startBackgroundExport(job, {
+      c, conn, sql, bound, crypt, mode, format, parquet, excelSafe, dir, base, claimed, timeoutMs,
+    });
+
+    await waitJob(job, waitSeconds * 1000, exportId);
+    if (job.status === 'completed') {
+      job.delivered = true;
+      return job.result;
+    }
+    if (job.status === 'failed') throw job.error;
+    if (job.status === 'cancelled') throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+    return formatRunningPayload(job);
+  } catch (err) {
+    if (!handedOff) {
+      if (claimed) {
+        try { fs.closeSync(claimed.fd); } catch { /* ignore */ }
+        try { fs.unlinkSync(claimed.tmp); } catch { /* ignore */ }
+      }
+      closeQuietly(c);
+    }
+    if (cancelled) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+    throw friendlyError(err, conn, 'read');
   } finally {
-    if (exportId) activeExports.delete(exportId);
+    if (exportId) pendingExportAborts.delete(exportId);
   }
 }
 
-// main.js 在导出调用失败（超时、取消）后调用，停止仍在进行的导出并删除临时文件。
+async function exportStatus(request) {
+  pruneExportJobs();
+  const p = request.params || {};
+  const action = p.action === undefined || p.action === null || p.action === '' ? 'status' : String(p.action);
+  if (action !== 'status' && action !== 'cancel') {
+    throw new UserError('action 只能是 status 或 cancel。');
+  }
+  const jobId = typeof p.jobId === 'string' ? p.jobId.trim() : '';
+  if (!jobId) {
+    if (action === 'cancel') throw new UserError('取消导出需要提供 job_id。');
+    const jobs = Array.from(exportJobs.values())
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .map(jobSummary);
+    return {
+      kind: 'export_jobs',
+      runningCount: jobs.filter((j) => j.status === 'running').length,
+      jobs,
+    };
+  }
+  const job = exportJobs.get(jobId);
+  if (!job) {
+    throw new UserError(`没有找到编号为 ${jobId} 的导出任务（可能已超过保留时间，或插件进程已重启）。`, 'EXPORT_JOB_NOT_FOUND');
+  }
+
+  if (action === 'cancel') {
+    if (job.status === 'running') {
+      if (job.abort) job.abort();
+      await waitJob(job, 3000, null);
+    }
+    if (job.status === 'completed') {
+      job.delivered = true;
+      return {
+        ...job.result,
+        note: '取消请求到达时导出已经完成，文件已保存。' + (job.result.note ? ' ' + job.result.note : ''),
+      };
+    }
+    if (job.status === 'failed') throw job.error;
+    return formatCancelledPayload(job);
+  }
+
+  const waitSeconds = readWaitSeconds(p);
+  const callId = typeof p.exportId === 'string' ? p.exportId : null;
+  if (job.status === 'running') {
+    await waitJob(job, waitSeconds * 1000, callId);
+  }
+  if (job.status === 'completed') {
+    job.delivered = true;
+    return job.result;
+  }
+  if (job.status === 'failed') throw job.error;
+  if (job.status === 'cancelled') return formatCancelledPayload(job);
+  return formatRunningPayload(job);
+}
+
+// main.js 在首次 mysql_export 调用失败（超时、取消）后调用，停止仍在进行的导出并删除未交付文件。
 async function exportCancel(request) {
   const id = request.params && request.params.exportId;
-  const abort = id ? activeExports.get(id) : null;
-  if (abort) { abort(); return { cancelled: true }; }
-  // 已经落盘但宿主没收到结果（超时/取消）：AI 看到的是失败，删掉文件，避免留下没人知道的明文。
-  const done = id ? finishedExports.get(id) : null;
-  if (done) {
-    finishedExports.delete(id);
-    try { fs.unlinkSync(done.full); } catch { /* ignore */ }
+  const pending = id ? pendingExportAborts.get(id) : null;
+  if (pending) { pending(); return { cancelled: true }; }
+  const jobId = id ? callIdToJobId.get(id) : null;
+  const job = jobId ? exportJobs.get(jobId) : null;
+  if (!job) return { cancelled: false };
+  if (job.status === 'running') {
+    if (job.abort) job.abort();
+    return { cancelled: true };
+  }
+  // 已经落盘但首次 mysql_export 没把结果交出去（超时/取消）：删掉文件，避免留下没人知道的明文。
+  if (job.status === 'completed' && !job.delivered && job.result && job.result.absolutePath) {
+    try { fs.unlinkSync(job.result.absolutePath); } catch { /* ignore */ }
+    job.status = 'cancelled';
+    job.result = null;
     return { cancelled: true, removed: true };
   }
   return { cancelled: false };
 }
 
-const finishedExports = new Map(); // exportId -> { full, at }
-function rememberFinished(id, full) {
-  const now = Date.now();
-  for (const [k, v] of finishedExports) if (now - v.at > 30 * 60 * 1000) finishedExports.delete(k);
-  finishedExports.set(id, { full, at: now });
+function cleanupOnExit() {
+  for (const job of exportJobs.values()) {
+    if (job.status === 'running' && job.abort) {
+      try { job.abort(); } catch { /* ignore */ }
+    }
+  }
+  for (const tmp of activeTempPaths) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+  }
 }
+process.on('SIGTERM', () => { cleanupOnExit(); process.exit(0); });
+process.on('SIGINT', () => { cleanupOnExit(); process.exit(0); });
 
 // ---------- 错误 ----------
 
@@ -1579,6 +1899,7 @@ const METHODS = {
   'db/execute-enc': execute,
   'db/export-enc': exportCsv,
   'db/decrypt-check': decryptCheck,
+  'export/status': exportStatus,
   'export/cancel': exportCancel,
 };
 

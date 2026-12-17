@@ -10,6 +10,7 @@ const TOOL_METHODS = {
   mysql_query: 'db/query',
   mysql_execute: 'db/execute',
   mysql_export: 'db/export',
+  mysql_export_status: 'export/status',
   mysql_dictionary: 'db/dictionary',
 };
 
@@ -84,7 +85,17 @@ function buildParams(tool, args, conn, callId) {
       fileName: args.file_name,
       format: args.format,
       bom: args.excel_bom === true,
+      waitSeconds: args.wait_seconds,
+      timeoutMinutes: args.timeout_minutes,
       workdir: ctx.workdir,
+      exportId: callId,
+    };
+  }
+  if (tool === 'mysql_export_status') {
+    return {
+      jobId: args.job_id,
+      waitSeconds: args.wait_seconds,
+      action: args.action,
       exportId: callId,
     };
   }
@@ -119,7 +130,7 @@ async function callWorker(method, params, callId, long) {
   // 修改数据最长约 100 秒（连接 10s + 查询加密模式 30s + 执行 60s），留足余量，避免宿主先超时。
   const isWrite = method.startsWith('db/execute');
   const req = { method, params, timeoutMs: long || isWrite ? 120000 : 90000 };
-  if (long) req.maxTotalMs = 900000; // 导出：Node 定时报进度续期，最长 15 分钟
+  if (long) req.maxTotalMs = 300000; // 导出与状态轮询：单次最多等 100 秒，Node 定时报进度续期
   if (callId) {
     req.callId = callId;
     req.cancelWithCall = true; // 缺凭证时由宿主弹保密输入卡；调用取消时一并结束
@@ -159,14 +170,17 @@ cindy.onHostMessage(async function (msg) {
   const method = TOOL_METHODS[msg.tool];
   if (!method) return;
   const isExport = method === 'db/export';
+  const isExportStatus = method === 'export/status';
+  const isLong = isExport || isExportStatus;
   try {
-    const conn = await loadConn();
+    const conn = isExportStatus ? null : await loadConn();
     const params = buildParams(msg.tool, msg.args, conn, msg.callId);
-    if (isExport) exportProgress.add(msg.callId);
-    const rpcMethod = (await needsFieldKey(method, params, conn)) ? method + '-enc' : method;
-    const r = unwrap(await callWorkerSafe(rpcMethod, params, msg.callId, isExport));
+    if (isLong) exportProgress.add(msg.callId);
+    const rpcMethod = (!isExportStatus && await needsFieldKey(method, params, conn)) ? method + '-enc' : method;
+    const r = unwrap(await callWorkerSafe(rpcMethod, params, msg.callId, isLong));
     if (!r.ok) {
-      // 导出没正常返回（超时、取消等）时，通知 Node 停止仍在进行的导出并删除临时文件。
+      // 首次导出调用还没交卷就被取消/超时时，通知 Node 停止仍在进行的导出并删除临时文件；
+      // mysql_export_status 中断不影响后台继续导出。
       if (isExport && !r.fromWorker) cindy.node.request({ method: 'export/cancel', params: { exportId: msg.callId } }).catch(() => {});
       let code = r.code;
       let message = r.message || '数据库调用失败，请稍后重试或在插件设置里点「测试连接」排查。';

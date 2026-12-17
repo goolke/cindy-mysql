@@ -27456,9 +27456,17 @@ async function decryptCheck(request) {
   });
 }
 var EXPORT_MAX_ROWS = 2e7;
-var EXPORT_TIMEOUT_MS = 14 * 60 * 1e3;
-var PROGRESS_EVERY_MS = 2e4;
-var activeExports = /* @__PURE__ */ new Map();
+var DEFAULT_EXPORT_TIMEOUT_MINUTES = 120;
+var MAX_EXPORT_TIMEOUT_MINUTES = 240;
+var DEFAULT_EXPORT_WAIT_SECONDS = 45;
+var MAX_EXPORT_WAIT_SECONDS = 100;
+var MAX_CONCURRENT_EXPORTS = 4;
+var EXPORT_JOB_TTL_MS = 2 * 60 * 60 * 1e3;
+var PROGRESS_EVERY_MS = 15e3;
+var pendingExportAborts = /* @__PURE__ */ new Map();
+var exportJobs = /* @__PURE__ */ new Map();
+var callIdToJobId = /* @__PURE__ */ new Map();
+var activeTempPaths = /* @__PURE__ */ new Set();
 var T = mysql.Types;
 var INT_TYPES = /* @__PURE__ */ new Set([T.TINY, T.SHORT, T.LONG, T.INT24, T.LONGLONG, T.YEAR]);
 var FLOAT_TYPES = /* @__PURE__ */ new Set([T.FLOAT, T.DOUBLE]);
@@ -27484,8 +27492,8 @@ function csvField(value, excelSafe) {
   if (excelSafe && typeof value === "string" && /^[=+\-@\t\r]/.test(s) && !NUMERIC_TEXT.test(s)) s = "'" + s;
   return /[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
-var PARQUET_GROUP_ROWS = 1e5;
-var PARQUET_GROUP_BYTES = 64 * 1024 * 1024;
+var PARQUET_GROUP_ROWS = 5e4;
+var PARQUET_GROUP_BYTES = 32 * 1024 * 1024;
 var BINARY_TYPES = /* @__PURE__ */ new Set([T.STRING, T.VAR_STRING, T.VARCHAR, T.BLOB, T.TINY_BLOB, T.MEDIUM_BLOB, T.LONG_BLOB, T.BIT, T.GEOMETRY]);
 var BINARY_CHARSET = 63;
 var MYSQL_DATETIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?)?$/;
@@ -27604,7 +27612,11 @@ function createParquetSink(fd, names, kinds) {
         bytes += typeof c === "string" ? c.length * 2 : c && c.length !== void 0 ? c.length : 8;
       }
       buffered++;
-      if (buffered >= PARQUET_GROUP_ROWS || bytes >= PARQUET_GROUP_BYTES) flushGroup();
+      if (buffered >= PARQUET_GROUP_ROWS || bytes >= PARQUET_GROUP_BYTES) {
+        flushGroup();
+        return true;
+      }
+      return false;
     },
     finish() {
       flushGroup();
@@ -27689,6 +27701,7 @@ function cleanStaleParts(dir) {
     for (const f of fs2.readdirSync(dir)) {
       if (!f.endsWith(".csv.part") && !f.endsWith(".parquet.part")) continue;
       const full = path.join(dir, f);
+      if (activeTempPaths.has(full)) continue;
       const st = fs2.lstatSync(full);
       if (st.isFile() && st.mtimeMs < cutoff) fs2.unlinkSync(full);
     }
@@ -27724,176 +27737,276 @@ function dedupeNames(names) {
   });
 }
 function sendProgress(exportId, rows) {
+  if (!exportId) return;
   reply({ jsonrpc: "2.0", method: "export/progress", params: { exportId, rows } });
 }
-async function exportCsv(request) {
-  const p = request.params || {};
-  const sql = p.sql;
-  assertSqlShape(sql);
-  assertReadOnly(sql, "mysql_export");
-  const values = readValues(p);
-  const encIdx = readEncryptParams(p, values);
-  const mode = ["plain", "masked", "cipher"].includes(p.encryptedMode) ? p.encryptedMode : "plain";
-  const format = p.format === void 0 || p.format === null || p.format === "" ? p.bom === true ? "csv" : "parquet" : p.format;
-  if (format !== "csv" && format !== "parquet") throw new UserError("format \u53EA\u80FD\u662F csv \u6216 parquet\u3002");
-  const parquet = format === "parquet";
-  const excelSafe = !parquet && p.bom === true;
-  const workdir = typeof p.workdir === "string" ? p.workdir : "";
-  if (!workdir || !path.isAbsolute(workdir) || !fs2.existsSync(workdir)) {
-    throw new UserError("\u62FF\u4E0D\u5230\u5F53\u524D\u4EFB\u52A1\u7684\u672C\u5730\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u65E0\u6CD5\u5BFC\u51FA\u6587\u4EF6\u3002", "NO_WORKDIR");
+function readWaitSeconds(params) {
+  const raw = params && params.waitSeconds;
+  if (raw === void 0 || raw === null || raw === "") return DEFAULT_EXPORT_WAIT_SECONDS;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 0) {
+    throw new UserError(`wait_seconds \u5FC5\u987B\u662F 0\u2013${MAX_EXPORT_WAIT_SECONDS} \u4E4B\u95F4\u7684\u6570\u5B57\u3002`);
   }
-  const exportId = typeof p.exportId === "string" ? p.exportId : null;
-  const state = { cancelled: false, abortQuery: null };
-  if (exportId) {
-    activeExports.set(exportId, () => {
-      state.cancelled = true;
-      if (state.abortQuery) state.abortQuery();
-    });
+  return Math.min(MAX_EXPORT_WAIT_SECONDS, Math.floor(v));
+}
+function readTimeoutMinutes(params) {
+  const raw = params && params.timeoutMinutes;
+  if (raw === void 0 || raw === null || raw === "") return DEFAULT_EXPORT_TIMEOUT_MINUTES;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 1) {
+    throw new UserError(`timeout_minutes \u5FC5\u987B\u662F 1\u2013${MAX_EXPORT_TIMEOUT_MINUTES} \u4E4B\u95F4\u7684\u6574\u6570\u3002`);
   }
-  const checkCancelled = () => {
-    if (state.cancelled) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
+  return Math.min(MAX_EXPORT_TIMEOUT_MINUTES, Math.floor(v));
+}
+function pruneExportJobs() {
+  const now = Date.now();
+  for (const [id, job] of exportJobs) {
+    if (job.settled && job.finishedAt && now - job.finishedAt > EXPORT_JOB_TTL_MS) {
+      exportJobs.delete(id);
+      if (job.callId && callIdToJobId.get(job.callId) === id) callIdToJobId.delete(job.callId);
+    }
+  }
+}
+function runningExportJobs() {
+  const list = [];
+  for (const job of exportJobs.values()) {
+    if (job.status === "running") list.push(job);
+  }
+  return list;
+}
+function wakeJobWaiters(job) {
+  const list = Array.from(job.waiters);
+  job.waiters.clear();
+  for (const fn of list) {
+    try {
+      fn();
+    } catch {
+    }
+  }
+}
+function waitJob(job, waitMs, callId) {
+  if (job.settled || waitMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      job.waiters.delete(finish);
+      if (callId) job.progressCallIds.delete(callId);
+      resolve();
+    };
+    const timer = setTimeout(finish, waitMs);
+    job.waiters.add(finish);
+    if (callId) job.progressCallIds.add(callId);
+  });
+}
+function formatRunningPayload(job) {
+  const elapsedSeconds = Math.max(0, Math.round((Date.now() - job.startedAt) / 1e3));
+  const rowsPerSecond = elapsedSeconds > 0 ? Math.round(job.rows / elapsedSeconds) : void 0;
+  return {
+    kind: "export_running",
+    job_id: job.id,
+    status: "running",
+    format: job.format,
+    rows: job.rows,
+    elapsedSeconds,
+    rowsPerSecond,
+    timeoutMinutes: job.timeoutMinutes,
+    note: `\u5BFC\u51FA\u4ECD\u5728\u540E\u53F0\u8FDB\u884C\uFF0C\u4E0D\u4F1A\u56E0\u5DE5\u5177\u8D85\u65F6\u4E2D\u65AD\u3002\u8BF7\u8C03\u7528 mysql_export_status(job_id="${job.id}") \u7EE7\u7EED\u7B49\u5F85\u5B8C\u6210\u6216\u67E5\u770B\u8FDB\u5EA6\uFF08\u9ED8\u8BA4\u6700\u591A\u7B49\u5F85 ${DEFAULT_EXPORT_WAIT_SECONDS} \u79D2\uFF09\uFF0C\u4F20 action:"cancel" \u53EF\u53D6\u6D88\u3002`
   };
-  try {
-    return await withConnection(request, async (c, conn) => {
-      checkCancelled();
-      const crypt = await prepareCrypt(c, conn, request, encIdx.length > 0) || { rules: conn.encrypted, cipher: null };
-      const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
-      checkCancelled();
-      const dir = ensureExportDir(workdir);
-      const base = safeFileName(p.fileName);
-      const claimed = claimTemp(dir, base, format);
-      let fields = [];
-      let encSet = /* @__PURE__ */ new Set();
-      let dateSet = /* @__PURE__ */ new Set();
-      let rows = 0;
-      let failures = 0;
-      let capped = false;
-      let kinds = [];
-      let sink = null;
-      let fdOpen = true;
-      const closeFd = () => {
-        if (fdOpen) {
-          fdOpen = false;
-          fs2.closeSync(claimed.fd);
-        }
-      };
-      const out = parquet ? null : fs2.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: "utf8" });
-      const ticker = setInterval(() => sendProgress(exportId, rows), PROGRESS_EVERY_MS);
+}
+function formatCancelledPayload(job) {
+  const endAt = job.finishedAt || Date.now();
+  const elapsedSeconds = Math.max(0, Math.round((endAt - job.startedAt) / 1e3));
+  return {
+    kind: "export_cancelled",
+    job_id: job.id,
+    status: "cancelled",
+    format: job.format,
+    rows: job.rows,
+    elapsedSeconds,
+    note: "\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002"
+  };
+}
+function jobSummary(job) {
+  const endAt = job.finishedAt || Date.now();
+  const elapsedSeconds = Math.max(0, Math.round((endAt - job.startedAt) / 1e3));
+  return {
+    job_id: job.id,
+    status: job.status,
+    format: job.format,
+    rows: job.rows,
+    elapsedSeconds,
+    file: job.result ? job.result.file : void 0,
+    error: job.error ? job.error.message : void 0
+  };
+}
+function startBackgroundExport(job, ctx) {
+  const {
+    c,
+    conn,
+    sql,
+    bound,
+    crypt,
+    mode,
+    format,
+    parquet,
+    excelSafe,
+    dir,
+    base,
+    claimed,
+    timeoutMs
+  } = ctx;
+  activeTempPaths.add(claimed.tmp);
+  let fields = [];
+  let encSet = /* @__PURE__ */ new Set();
+  let dateSet = /* @__PURE__ */ new Set();
+  let failures = 0;
+  let capped = false;
+  let kinds = [];
+  let sink = null;
+  let fdOpen = true;
+  const closeFd = () => {
+    if (fdOpen) {
+      fdOpen = false;
+      fs2.closeSync(claimed.fd);
+    }
+  };
+  const out = parquet ? null : fs2.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: "utf8" });
+  let abortQuery = null;
+  job.abort = () => {
+    if (job.settled) return;
+    job.cancelRequested = true;
+    if (abortQuery) abortQuery();
+  };
+  const ticker = setInterval(() => {
+    for (const cid of job.progressCallIds) sendProgress(cid, job.rows);
+  }, PROGRESS_EVERY_MS);
+  (async () => {
+    let hardTimer = null;
+    try {
       try {
-        try {
-          await runSimple(c, `SET SESSION max_execution_time = ${EXPORT_TIMEOUT_MS}`);
-        } catch {
-        }
-        await runSimple(c, "START TRANSACTION READ ONLY");
-        checkCancelled();
-        if (excelSafe) out.write("\uFEFF");
-        await new Promise((resolve, reject) => {
-          let finished = false;
-          const fail = (err) => {
-            if (!finished) {
-              finished = true;
-              closeQuietly(c);
-              reject(err);
-            }
-          };
-          const end = parquet ? () => {
-            try {
-              if (!sink) throw new UserError("\u8FD9\u6761\u8BED\u53E5\u6CA1\u6709\u8FD4\u56DE\u7ED3\u679C\u96C6\uFF0C\u65E0\u6CD5\u5BFC\u51FA\u3002");
-              sink.finish();
-              closeFd();
-              resolve();
-            } catch (err) {
-              reject(err);
-            }
-          } : () => out.end((err) => err ? reject(err) : resolve());
-          if (out) out.on("error", fail);
-          state.abortQuery = () => fail(new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED"));
-          const q = c.query({ sql, values: bound, timeout: EXPORT_TIMEOUT_MS, rowsAsArray: true });
-          q.on("fields", (f) => {
-            if (fields.length) return;
-            fields = Array.isArray(f) ? f : [];
-            encSet = new Set(fields.map((x, i) => ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1).filter((i) => i >= 0));
-            if (encSet.size && !crypt.cipher && mode !== "cipher") {
-              fail(new UserError('\u7ED3\u679C\u91CC\u6709\u52A0\u5BC6\u5B57\u6BB5\uFF0C\u4F46\u8FD8\u6CA1\u6709\u4FDD\u5B58\u5B57\u6BB5\u89E3\u5BC6\u5BC6\u94A5\u3002\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u4FDD\u5B58\uFF0C\u6216\u7528 encrypted_fields:"cipher" \u4FDD\u6301\u5BC6\u6587\u5BFC\u51FA\u3002', "NOT_CONFIGURED"));
-              return;
-            }
-            dateSet = new Set(fields.map((x, i) => DATETIME_TYPES.has(x.columnType) ? i : -1).filter((i) => i >= 0));
-            const names = dedupeNames(fields.map((x) => x.name));
-            if (parquet) {
-              kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
-              try {
-                sink = createParquetSink(claimed.fd, names, kinds);
-              } catch (err) {
-                fail(err);
-              }
-              return;
-            }
-            out.write(names.map((n) => csvField(n, excelSafe)).join(",") + "\n");
-          });
-          q.on("result", (row) => {
-            if (finished || !Array.isArray(row) || row.length !== fields.length) return;
-            if (rows >= EXPORT_MAX_ROWS) {
-              capped = true;
-              finished = true;
-              closeQuietly(c);
-              end();
-              return;
-            }
-            for (const i of encSet) {
-              if (mode === "cipher" || row[i] === null || row[i] === void 0) continue;
-              const d = crypt.cipher.decrypt(row[i]);
-              if (!d.ok) {
-                row[i] = "[\u89E3\u5BC6\u5931\u8D25]";
-                failures++;
-                continue;
-              }
-              row[i] = mode === "masked" && d.value ? maskSample(d.value) : d.value;
-            }
-            for (const i of dateSet) {
-              if (typeof row[i] === "string" && row[i].startsWith("0000-00-00")) row[i] = null;
-            }
-            rows++;
-            if (parquet) {
-              try {
-                sink.push(row);
-              } catch (err) {
-                fail(err);
-              }
-              return;
-            }
-            if (!out.write(row.map((v) => csvField(v, excelSafe)).join(",") + "\n")) {
-              c.pause();
-              out.once("drain", () => c.resume());
-            }
-          });
-          q.on("error", fail);
-          q.on("end", () => {
-            if (!finished) {
-              finished = true;
-              end();
-            }
-          });
-        });
-        checkCancelled();
-      } catch (err) {
-        if (out) out.destroy();
-        else {
-          try {
-            closeFd();
-          } catch {
-          }
-        }
-        try {
-          fs2.unlinkSync(claimed.tmp);
-        } catch {
-        }
-        throw state.cancelled ? new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED") : err;
-      } finally {
-        clearInterval(ticker);
-        state.abortQuery = null;
+        await runSimple(c, `SET SESSION max_execution_time = ${timeoutMs}`);
+      } catch {
       }
+      try {
+        await runSimple(c, "SET SESSION net_write_timeout = 600");
+      } catch {
+      }
+      await runSimple(c, "START TRANSACTION READ ONLY");
+      if (job.cancelRequested) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
+      if (excelSafe) out.write("\uFEFF");
+      await new Promise((resolve, reject) => {
+        let finished = false;
+        const fail = (err) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(hardTimer);
+          closeQuietly(c);
+          reject(err);
+        };
+        const end = parquet ? () => {
+          clearTimeout(hardTimer);
+          try {
+            if (!sink) throw new UserError("\u8FD9\u6761\u8BED\u53E5\u6CA1\u6709\u8FD4\u56DE\u7ED3\u679C\u96C6\uFF0C\u65E0\u6CD5\u5BFC\u51FA\u3002");
+            sink.finish();
+            closeFd();
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        } : () => {
+          clearTimeout(hardTimer);
+          out.end((err) => err ? reject(err) : resolve());
+        };
+        if (out) out.on("error", fail);
+        abortQuery = () => fail(new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED"));
+        if (job.cancelRequested) {
+          abortQuery();
+          return;
+        }
+        hardTimer = setTimeout(() => {
+          fail(new UserError(
+            `\u5BFC\u51FA\u5DF2\u8D85\u8FC7 ${job.timeoutMinutes} \u5206\u949F\u4E0A\u9650\uFF0C\u5DF2\u505C\u6B62\u3002\u53EF\u4EE5\u6309\u65F6\u95F4\u6216\u4E3B\u952E ID \u5206\u6BB5\u5BFC\u51FA\uFF0C\u6216\u5728 mysql_export \u4E2D\u8C03\u5927 timeout_minutes\uFF08\u6700\u9AD8 ${MAX_EXPORT_TIMEOUT_MINUTES} \u5206\u949F\uFF09\u3002`,
+            "EXPORT_TIMEOUT"
+          ));
+        }, timeoutMs);
+        const q = c.query({ sql, values: bound, timeout: timeoutMs, rowsAsArray: true });
+        q.on("fields", (f) => {
+          if (finished || fields.length) return;
+          fields = Array.isArray(f) ? f : [];
+          encSet = new Set(fields.map((x, i) => ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1).filter((i) => i >= 0));
+          if (encSet.size && !crypt.cipher && mode !== "cipher") {
+            fail(new UserError('\u7ED3\u679C\u91CC\u6709\u52A0\u5BC6\u5B57\u6BB5\uFF0C\u4F46\u8FD8\u6CA1\u6709\u4FDD\u5B58\u5B57\u6BB5\u89E3\u5BC6\u5BC6\u94A5\u3002\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u4FDD\u5B58\uFF0C\u6216\u7528 encrypted_fields:"cipher" \u4FDD\u6301\u5BC6\u6587\u5BFC\u51FA\u3002', "NOT_CONFIGURED"));
+            return;
+          }
+          dateSet = new Set(fields.map((x, i) => DATETIME_TYPES.has(x.columnType) ? i : -1).filter((i) => i >= 0));
+          const names = dedupeNames(fields.map((x) => x.name));
+          if (parquet) {
+            kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
+            try {
+              sink = createParquetSink(claimed.fd, names, kinds);
+            } catch (err) {
+              fail(err);
+            }
+            return;
+          }
+          out.write(names.map((n) => csvField(n, excelSafe)).join(",") + "\n");
+        });
+        q.on("result", (row) => {
+          if (finished || !Array.isArray(row) || row.length !== fields.length) return;
+          if (job.rows >= EXPORT_MAX_ROWS) {
+            capped = true;
+            finished = true;
+            closeQuietly(c);
+            end();
+            return;
+          }
+          for (const i of encSet) {
+            if (mode === "cipher" || row[i] === null || row[i] === void 0) continue;
+            const d = crypt.cipher.decrypt(row[i]);
+            if (!d.ok) {
+              row[i] = "[\u89E3\u5BC6\u5931\u8D25]";
+              failures++;
+              continue;
+            }
+            row[i] = mode === "masked" && d.value ? maskSample(d.value) : d.value;
+          }
+          for (const i of dateSet) {
+            if (typeof row[i] === "string" && row[i].startsWith("0000-00-00")) row[i] = null;
+          }
+          job.rows++;
+          if (parquet) {
+            try {
+              if (sink.push(row)) {
+                c.pause();
+                setImmediate(() => {
+                  if (!finished) c.resume();
+                });
+              }
+            } catch (err) {
+              fail(err);
+            }
+            return;
+          }
+          if (!out.write(row.map((v) => csvField(v, excelSafe)).join(",") + "\n")) {
+            c.pause();
+            out.once("drain", () => {
+              if (!finished) c.resume();
+            });
+          }
+        });
+        q.on("error", fail);
+        q.on("end", () => {
+          if (!finished) {
+            finished = true;
+            end();
+          }
+        });
+      });
+      if (job.cancelRequested) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
       const target = finalizeTemp(dir, base, claimed);
-      if (exportId) rememberFinished(exportId, target.full);
       const headerNames = dedupeNames(fields.map((f) => f.name));
       const columns = fields.map((f, i) => ({
         name: headerNames[i],
@@ -27926,48 +28039,272 @@ async function exportCsv(request) {
       }
       if (excelSafe) notes.push("Excel \u6A21\u5F0F\u4E0B\u4EE5 = + - @ \u5F00\u5934\u7684\u503C\u524D\u9762\u52A0\u4E86\u5355\u5F15\u53F7\uFF0C\u9632\u6B62\u88AB\u5F53\u6210\u516C\u5F0F\u3002");
       if (encSet.size && mode === "plain") notes.push("\u6587\u4EF6\u91CC\u52A0\u5BC6\u5B57\u6BB5\u662F\u660E\u6587\uFF0C\u7528\u5B8C\u8BF7\u5220\u9664\uFF0C\u4E0D\u8981\u5916\u4F20\u3002");
-      return {
+      job.finishedAt = Date.now();
+      const elapsedSeconds = Math.max(0, Math.round((job.finishedAt - job.startedAt) / 1e3));
+      job.status = "completed";
+      job.result = {
         kind: "export",
+        job_id: job.id,
         format,
         file: rel,
         absolutePath: target.full,
-        rows,
+        rows: job.rows,
         bytes: fs2.statSync(target.full).size,
+        elapsedSeconds,
         columns,
         encryptedFields: encSet.size ? mode : void 0,
         pandas: `import pandas as pd
 df = ${snippet}`,
         note: notes.join(" ")
       };
-    }, "read");
-  } finally {
-    if (exportId) activeExports.delete(exportId);
+    } catch (err) {
+      if (out) out.destroy();
+      else {
+        try {
+          closeFd();
+        } catch {
+        }
+      }
+      try {
+        fs2.unlinkSync(claimed.tmp);
+      } catch {
+      }
+      job.finishedAt = Date.now();
+      if (job.cancelRequested) {
+        job.status = "cancelled";
+      } else {
+        job.status = "failed";
+        job.error = friendlyError(err, conn, "read");
+      }
+    } finally {
+      clearTimeout(hardTimer);
+      clearInterval(ticker);
+      abortQuery = null;
+      activeTempPaths.delete(claimed.tmp);
+      closeQuietly(c);
+      job.settled = true;
+      wakeJobWaiters(job);
+    }
+  })();
+}
+async function exportCsv(request) {
+  pruneExportJobs();
+  const p = request.params || {};
+  const sql = p.sql;
+  assertSqlShape(sql);
+  assertReadOnly(sql, "mysql_export");
+  const values = readValues(p);
+  const encIdx = readEncryptParams(p, values);
+  const waitSeconds = readWaitSeconds(p);
+  const timeoutMinutes = readTimeoutMinutes(p);
+  const timeoutMs = timeoutMinutes * 60 * 1e3;
+  const mode = ["plain", "masked", "cipher"].includes(p.encryptedMode) ? p.encryptedMode : "plain";
+  const format = p.format === void 0 || p.format === null || p.format === "" ? p.bom === true ? "csv" : "parquet" : p.format;
+  if (format !== "csv" && format !== "parquet") throw new UserError("format \u53EA\u80FD\u662F csv \u6216 parquet\u3002");
+  const parquet = format === "parquet";
+  const excelSafe = !parquet && p.bom === true;
+  const workdir = typeof p.workdir === "string" ? p.workdir : "";
+  if (!workdir || !path.isAbsolute(workdir) || !fs2.existsSync(workdir)) {
+    throw new UserError("\u62FF\u4E0D\u5230\u5F53\u524D\u4EFB\u52A1\u7684\u672C\u5730\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u65E0\u6CD5\u5BFC\u51FA\u6587\u4EF6\u3002", "NO_WORKDIR");
   }
+  const running = runningExportJobs();
+  if (running.length >= MAX_CONCURRENT_EXPORTS) {
+    const ids = running.map((j) => j.id).join("\u3001");
+    throw new UserError(`\u5F53\u524D\u5DF2\u6709 ${running.length} \u4E2A\u540E\u53F0\u5BFC\u51FA\u4EFB\u52A1\u6B63\u5728\u8FD0\u884C\uFF08${ids}\uFF09\uFF0C\u8BF7\u5148\u7528 mysql_export_status \u7B49\u5F85\u5B8C\u6210\u6216\u53D6\u6D88\u540E\u518D\u542F\u52A8\u65B0\u7684\u5BFC\u51FA\u3002`, "TOO_MANY_EXPORTS");
+  }
+  const conn = readConnParams(p);
+  const password = readPassword(request);
+  const exportId = typeof p.exportId === "string" ? p.exportId : null;
+  let cancelled = false;
+  let c = null;
+  let claimed = null;
+  let handedOff = false;
+  if (exportId) {
+    pendingExportAborts.set(exportId, () => {
+      cancelled = true;
+      closeQuietly(c);
+    });
+  }
+  const checkCancelled = () => {
+    if (cancelled) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
+  };
+  try {
+    c = await openConnection(conn, password);
+    checkCancelled();
+    await normalizeSqlMode(c);
+    checkCancelled();
+    const crypt = await prepareCrypt(c, conn, request, encIdx.length > 0) || { rules: conn.encrypted, cipher: null };
+    const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
+    checkCancelled();
+    const dir = ensureExportDir(workdir);
+    const base = safeFileName(p.fileName);
+    claimed = claimTemp(dir, base, format);
+    const jobId = "exp_" + nodeCrypto.randomBytes(6).toString("hex");
+    const job = {
+      id: jobId,
+      callId: exportId,
+      status: "running",
+      format,
+      rows: 0,
+      startedAt: Date.now(),
+      finishedAt: null,
+      timeoutMinutes,
+      result: null,
+      error: null,
+      settled: false,
+      delivered: false,
+      cancelRequested: false,
+      abort: null,
+      waiters: /* @__PURE__ */ new Set(),
+      progressCallIds: /* @__PURE__ */ new Set()
+    };
+    exportJobs.set(jobId, job);
+    if (exportId) {
+      callIdToJobId.set(exportId, jobId);
+      pendingExportAborts.delete(exportId);
+    }
+    handedOff = true;
+    startBackgroundExport(job, {
+      c,
+      conn,
+      sql,
+      bound,
+      crypt,
+      mode,
+      format,
+      parquet,
+      excelSafe,
+      dir,
+      base,
+      claimed,
+      timeoutMs
+    });
+    await waitJob(job, waitSeconds * 1e3, exportId);
+    if (job.status === "completed") {
+      job.delivered = true;
+      return job.result;
+    }
+    if (job.status === "failed") throw job.error;
+    if (job.status === "cancelled") throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
+    return formatRunningPayload(job);
+  } catch (err) {
+    if (!handedOff) {
+      if (claimed) {
+        try {
+          fs2.closeSync(claimed.fd);
+        } catch {
+        }
+        try {
+          fs2.unlinkSync(claimed.tmp);
+        } catch {
+        }
+      }
+      closeQuietly(c);
+    }
+    if (cancelled) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
+    throw friendlyError(err, conn, "read");
+  } finally {
+    if (exportId) pendingExportAborts.delete(exportId);
+  }
+}
+async function exportStatus(request) {
+  pruneExportJobs();
+  const p = request.params || {};
+  const action = p.action === void 0 || p.action === null || p.action === "" ? "status" : String(p.action);
+  if (action !== "status" && action !== "cancel") {
+    throw new UserError("action \u53EA\u80FD\u662F status \u6216 cancel\u3002");
+  }
+  const jobId = typeof p.jobId === "string" ? p.jobId.trim() : "";
+  if (!jobId) {
+    if (action === "cancel") throw new UserError("\u53D6\u6D88\u5BFC\u51FA\u9700\u8981\u63D0\u4F9B job_id\u3002");
+    const jobs = Array.from(exportJobs.values()).sort((a, b) => b.startedAt - a.startedAt).map(jobSummary);
+    return {
+      kind: "export_jobs",
+      runningCount: jobs.filter((j) => j.status === "running").length,
+      jobs
+    };
+  }
+  const job = exportJobs.get(jobId);
+  if (!job) {
+    throw new UserError(`\u6CA1\u6709\u627E\u5230\u7F16\u53F7\u4E3A ${jobId} \u7684\u5BFC\u51FA\u4EFB\u52A1\uFF08\u53EF\u80FD\u5DF2\u8D85\u8FC7\u4FDD\u7559\u65F6\u95F4\uFF0C\u6216\u63D2\u4EF6\u8FDB\u7A0B\u5DF2\u91CD\u542F\uFF09\u3002`, "EXPORT_JOB_NOT_FOUND");
+  }
+  if (action === "cancel") {
+    if (job.status === "running") {
+      if (job.abort) job.abort();
+      await waitJob(job, 3e3, null);
+    }
+    if (job.status === "completed") {
+      job.delivered = true;
+      return {
+        ...job.result,
+        note: "\u53D6\u6D88\u8BF7\u6C42\u5230\u8FBE\u65F6\u5BFC\u51FA\u5DF2\u7ECF\u5B8C\u6210\uFF0C\u6587\u4EF6\u5DF2\u4FDD\u5B58\u3002" + (job.result.note ? " " + job.result.note : "")
+      };
+    }
+    if (job.status === "failed") throw job.error;
+    return formatCancelledPayload(job);
+  }
+  const waitSeconds = readWaitSeconds(p);
+  const callId = typeof p.exportId === "string" ? p.exportId : null;
+  if (job.status === "running") {
+    await waitJob(job, waitSeconds * 1e3, callId);
+  }
+  if (job.status === "completed") {
+    job.delivered = true;
+    return job.result;
+  }
+  if (job.status === "failed") throw job.error;
+  if (job.status === "cancelled") return formatCancelledPayload(job);
+  return formatRunningPayload(job);
 }
 async function exportCancel(request) {
   const id = request.params && request.params.exportId;
-  const abort = id ? activeExports.get(id) : null;
-  if (abort) {
-    abort();
+  const pending = id ? pendingExportAborts.get(id) : null;
+  if (pending) {
+    pending();
     return { cancelled: true };
   }
-  const done = id ? finishedExports.get(id) : null;
-  if (done) {
-    finishedExports.delete(id);
+  const jobId = id ? callIdToJobId.get(id) : null;
+  const job = jobId ? exportJobs.get(jobId) : null;
+  if (!job) return { cancelled: false };
+  if (job.status === "running") {
+    if (job.abort) job.abort();
+    return { cancelled: true };
+  }
+  if (job.status === "completed" && !job.delivered && job.result && job.result.absolutePath) {
     try {
-      fs2.unlinkSync(done.full);
+      fs2.unlinkSync(job.result.absolutePath);
     } catch {
     }
+    job.status = "cancelled";
+    job.result = null;
     return { cancelled: true, removed: true };
   }
   return { cancelled: false };
 }
-var finishedExports = /* @__PURE__ */ new Map();
-function rememberFinished(id, full) {
-  const now = Date.now();
-  for (const [k, v] of finishedExports) if (now - v.at > 30 * 60 * 1e3) finishedExports.delete(k);
-  finishedExports.set(id, { full, at: now });
+function cleanupOnExit() {
+  for (const job of exportJobs.values()) {
+    if (job.status === "running" && job.abort) {
+      try {
+        job.abort();
+      } catch {
+      }
+    }
+  }
+  for (const tmp of activeTempPaths) {
+    try {
+      fs2.unlinkSync(tmp);
+    } catch {
+    }
+  }
 }
+process.on("SIGTERM", () => {
+  cleanupOnExit();
+  process.exit(0);
+});
+process.on("SIGINT", () => {
+  cleanupOnExit();
+  process.exit(0);
+});
 function friendlyError(err, conn, kind) {
   if (err instanceof UserError) return err;
   const code = err && err.code;
@@ -28056,6 +28393,7 @@ var METHODS = {
   "db/execute-enc": execute,
   "db/export-enc": exportCsv,
   "db/decrypt-check": decryptCheck,
+  "export/status": exportStatus,
   "export/cancel": exportCancel
 };
 async function handle(request) {

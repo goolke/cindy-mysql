@@ -6,8 +6,8 @@
   "icon": "assets/icon.png",
   "description": "让 AI 查询、修改和导出 MySQL 数据库，支持自动解密 AES 加密字段。数据库密码和字段密钥由 Cindy 加密保管，不会出现在对话里。",
   "whenToUse": "需要查询、统计、分析 MySQL 数据库里的数据，查看表结构，新增、更新、删除记录，修改表结构，或把查询结果导出成文件给 pandas 等脚本分析时找我",
-  "version": "1.10.0",
-  "releaseNotes": "mysql_execute 支持建事件、存储过程、函数和触发器时使用 BEGIN … END 多语句过程体（CREATE / ALTER EVENT、CREATE PROCEDURE / FUNCTION / TRIGGER），可以直接建定时执行的数据库事件；不需要也不能写 DELIMITER。其他语句仍然一次只能执行一条，账号和权限管理语句（包括写在过程体里的）照旧拒绝。其他功能与 1.9.0 相同。",
+  "version": "1.11.0",
+  "releaseNotes": "mysql_export 支持后台异步导出并新增 mysql_export_status 工具：默认同步等待最多 45 秒，未完成时自动转入后台继续导出并返回 job_id，之后通过 mysql_export_status 轮询进度、等待完成或取消，单次后台导出最长支持 2 小时（可通过 timeout_minutes 调整至最高 4 小时），解决大表或慢查询导出撞上 15 分钟或工具调用超时的问题。同时优化 Parquet 行组写入让出事件循环并调大会话 net_write_timeout，减少大导出中途卡顿或断连。",
   "entry": "main.js",
   "command": "mysql",
   "settingsHtml": "settings.html",
@@ -122,7 +122,7 @@
     },
     {
       "name": "mysql_export",
-      "description": "把一条只读 SQL 的全部结果导出为文件（默认 Parquet，可选 CSV），写入当前任务工作目录下的 exports/ 文件夹（自动建目录并放一个忽略全部内容的 .gitignore；同名不覆盖，自动加序号）。数据边查边写，不经过对话、不受 mysql_query 的行数限制，单次最长约 15 分钟、最多 2000 万行。只返回文件路径、行数、字段类型和一段可直接运行的 pandas 读取代码。需要用 pandas 做复杂分析、画图或处理大量明细时用它，然后在本机运行脚本读取该文件，只打印需要的统计结果；不要把整份文件内容读进对话。Parquet 自带字段类型、文件小、读得快，读取需要本机装有 pyarrow（没有时先 pip install pyarrow）；用户要用 Excel 打开、要 CSV 文件或无法安装 pyarrow 时传 format:\"csv\"。加密字段默认导出为明文，用完应提醒用户删除文件。",
+      "description": "把一条只读 SQL 的全部结果导出为文件（默认 Parquet，可选 CSV），写入当前任务工作目录下的 exports/ 文件夹（自动建目录并放一个忽略全部内容的 .gitignore；同名不覆盖，自动加序号）。数据边查边写，不经过对话、不受 mysql_query 的行数限制，最多 2000 万行。默认在本次调用中同步等待最多 45 秒（可通过 wait_seconds 调整）：45 秒内完成直接返回文件路径、行数、字段类型和可直接运行的 pandas 读取代码；超过 45 秒未完成不会报错或中断，而是转入后台继续导出（最长默认 120 分钟，可通过 timeout_minutes 调至最高 240 分钟）并返回 job_id，之后调用 mysql_export_status 继续等待结果、查看进度或取消。Parquet 自带字段类型、文件小、读得快，读取需要本机装有 pyarrow（没有时先 pip install pyarrow）；用户要用 Excel 打开、要 CSV 文件或无法安装 pyarrow 时传 format:\"csv\"。加密字段默认导出为明文，用完应提醒用户删除文件。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -174,11 +174,50 @@
           "excel_bom": {
             "type": "boolean",
             "description": "仅当用户要用 Excel 直接打开 CSV 时传 true（加 UTF-8 BOM 防止中文乱码；没指定 format 时会按 CSV 导出）；给 pandas 用时不要传"
+          },
+          "wait_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "本次调用最多同步等待多少秒（默认 45，范围 0–100）。未完成时自动转入后台并返回 job_id，不会报错；已知是超慢查询可传 0 立即转后台"
+          },
+          "timeout_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 240,
+            "description": "后台导出最长允许运行多少分钟（默认 120，上限 240）"
           }
         },
         "required": [
           "sql"
         ]
+      }
+    },
+    {
+      "name": "mysql_export_status",
+      "description": "查询、继续等待或取消 mysql_export 转入后台的导出任务。传入 job_id 时默认最多阻塞等待 45 秒：期间导出完成会立即返回完整的导出结果（文件路径、行数、字段类型、pandas 读取代码）；仍在进行则返回当前已导出行数、耗时和速率，可继续调用跟进。不传 job_id 时列出当前运行中和近期完成的后台导出任务。传 action:\"cancel\" 可中止仍在进行的导出并删除临时文件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "mysql_export 返回的任务编号（如 exp_a1b2c3d4e5f6）；省略时列出所有运行中与近期任务"
+          },
+          "wait_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "本次查询最多等待多少秒（默认 45，范围 0–100）；传 0 立即返回当前进度"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "cancel"
+            ],
+            "description": "status 查询进度并等待（默认）；cancel 取消正在进行的后台导出并清理临时文件"
+          }
+        }
       }
     },
     {
@@ -226,7 +265,7 @@
     "entry": "node/worker.cjs",
     "protocol": "json-rpc-stdio",
     "lifecycle": "on-demand",
-    "idleTimeoutSeconds": 120,
+    "idleTimeoutSeconds": 1800,
     "secretBindings": [
       {
         "key": "db_password",
