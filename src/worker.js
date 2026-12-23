@@ -9,6 +9,8 @@ const readline = require('node:readline');
 const nodeCrypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const v8 = require('node:v8');
+const zlib = require('node:zlib');
 const mysql = require('mysql2');
 const { ByteWriter, ParquetWriter } = require('hyparquet-writer');
 
@@ -123,7 +125,7 @@ function readPassword(request) {
   return value;
 }
 
-function openConnection(conn, password) {
+function openConnection(conn, password, extra) {
   const options = {
     host: conn.host,
     port: conn.port,
@@ -144,22 +146,72 @@ function openConnection(conn, password) {
   // 不加密连接 + MySQL 8 caching_sha2_password 完整认证时，用用户固定的服务器公钥加密密码；
   // 不打开 allowPublicKeyRetrieval（中间人可借此替换公钥拿到密码）。
   if (conn.serverPublicKey) options.serverPublicKey = conn.serverPublicKey;
+  if (extra && extra.compress) options.compress = true; // MySQL 协议压缩（zlib），只在导出时按需开启
+  // 空闲 30 秒后开始 TCP 保活探测：链路被静默丢弃时，系统能在有限时间内发现连接已断。
+  options.keepAliveInitialDelay = 30000;
   return new Promise((resolve, reject) => {
     const c = mysql.createConnection(options);
     c.connect((err) => (err ? reject(err) : resolve(c)));
-    c.on('error', () => { /* 断线由每次查询自行报告 */ });
+    // 断线时 mysql2 只把错误发给带回调的查询；流式查询（没有回调）收不到，这里转告它们。
+    c.on('error', (err) => failPending(c, err));
   });
+}
+
+// 让这个连接上所有等待中的查询立即报错（断开或断线时调用）。
+function failPending(c, err) {
+  const aborts = [];
+  if (c.cindyAbort) aborts.push(c.cindyAbort);
+  c.cindyAbort = null;
+  if (c.cindyPending) { aborts.push(...c.cindyPending); c.cindyPending.clear(); }
+  for (const abort of aborts) {
+    let e = err;
+    if (!e) {
+      e = new Error('连接已断开');
+      e.code = 'CINDY_CONN_CLOSED';
+    }
+    if (typeof e === 'object') e.fatal = true;
+    abort(e);
+  }
+}
+
+// 登记一个等待中的查询：closeHard 断开连接时会立即让它报错，不用等查询超时。
+function trackPending(c, reject) {
+  let settled = false;
+  const abort = (err) => { if (!settled) { settled = true; reject(err); } };
+  if (!c.cindyPending) c.cindyPending = new Set();
+  c.cindyPending.add(abort);
+  return (fn) => {
+    c.cindyPending.delete(abort);
+    if (!settled) { settled = true; fn(); }
+  };
 }
 
 function runSimple(c, sql, values, timeout) {
   return new Promise((resolve, reject) => {
-    c.query({ sql, values, timeout: timeout || READ_TIMEOUT_MS, rowsAsArray: false }, (err, rows) => (err ? reject(err) : resolve(rows)));
+    const settle = trackPending(c, reject);
+    c.query({ sql, values, timeout: timeout || READ_TIMEOUT_MS, rowsAsArray: false }, (err, rows) => settle(() => (err ? reject(err) : resolve(rows))));
   });
 }
 
 function closeQuietly(c) {
   if (!c) return;
   try { c.destroy(); } catch { /* ignore */ }
+}
+
+// 立即断开（导出用）：mysql2 的 destroy() 只关发送方向，正在进行的查询还会把剩下的结果全部收完、
+// 期间也不报错。这里直接销毁 socket，并通知仍在等这个连接的分段拉取。
+function closeHard(c, err) {
+  if (!c) return;
+  try { c.destroy(); } catch { /* ignore */ }
+  try { if (c.stream && !c.stream.destroyed) c.stream.destroy(); } catch { /* ignore */ }
+  failPending(c, err);
+}
+
+// 连接层面的错误（断线、超时等），换一个连接重拉同一段有望成功；SQL 本身的错误不算。
+function isConnError(err) {
+  if (!err) return false;
+  if (err.fatal) return true;
+  return /^(PROTOCOL_|ECONNRESET$|ETIMEDOUT$|EPIPE$|CINDY_CONN_CLOSED$|CINDY_STALLED$)/.test(String(err.code || ''));
 }
 
 // ---------- 字段加解密（与 MySQL AES_ENCRYPT / AES_DECRYPT 一致）----------
@@ -392,6 +444,47 @@ function stripComments(sql) {
         j++;
       }
       out += ' ' + quote + quote + ' '; // 字符串内容替换为空，避免误判关键字
+      i = j + 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      i = end === -1 ? sql.length : end + 2;
+      out += ' ';
+      continue;
+    }
+    const third = sql.charCodeAt(i + 2);
+    if ((ch === '-' && next === '-' && (Number.isNaN(third) || third <= 0x20)) || ch === '#') {
+      const end = sql.indexOf('\n', i);
+      i = end === -1 ? sql.length : end + 1;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+// 去掉注释但原样保留字符串和反引号标识符，用于把用户 SQL 包进分段查询（结果要真正执行）。
+function stripCommentsKeepQuoted(sql) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === '\\' && quote !== '`') { j += 2; continue; }
+        if (sql[j] === quote) {
+          if (sql[j + 1] === quote) { j += 2; continue; }
+          break;
+        }
+        j++;
+      }
+      out += sql.slice(i, j + 1);
       i = j + 1;
       continue;
     }
@@ -1182,7 +1275,7 @@ function parquetPandasType(kind, field, encrypted) {
 }
 
 function safeFileName(name) {
-  let base = String(name || '').trim().replace(/\.(csv|parquet)$/i, '');
+  let base = String(name || '').trim().replace(/\.(csv\.gz|csv|parquet|gz)$/i, '');
   base = base.replace(/[^\p{L}\p{N}_.-]+/gu, '_').replace(/^[._-]+/, '').slice(0, 80);
   if (!base) {
     const d = new Date();
@@ -1200,7 +1293,7 @@ function claimTemp(dir, base, ext) {
     if (fs.existsSync(full)) continue;
     try {
       const fd = fs.openSync(full + '.part', 'wx', 0o600);
-      return { name, full, tmp: full + '.part', fd };
+      return { name, full, tmp: full + '.part', fd, ext };
     } catch (err) {
       if (err.code === 'EEXIST') continue;
       throw err;
@@ -1232,7 +1325,7 @@ function finalizeTemp(dir, base, claimed) {
         return { name, full };
       } catch (err) {
         if (err.code !== 'EEXIST') throw err;
-        name = `${base}-${Date.now()}-${i}${path.extname(claimed.name)}`;
+        name = `${base}-${Date.now()}-${i}${claimed.ext ? '.' + claimed.ext : path.extname(claimed.name)}`;
         full = path.join(dir, name);
       }
     }
@@ -1247,7 +1340,7 @@ function cleanStaleParts(dir) {
   try {
     const cutoff = Date.now() - 60 * 60 * 1000;
     for (const f of fs.readdirSync(dir)) {
-      if (!f.endsWith('.csv.part') && !f.endsWith('.parquet.part')) continue;
+      if (!f.endsWith('.csv.part') && !f.endsWith('.parquet.part') && !f.endsWith('.gz.part') && !f.endsWith('.chunk.part')) continue;
       const full = path.join(dir, f);
       if (activeTempPaths.has(full)) continue;
       const st = fs.lstatSync(full);
@@ -1399,10 +1492,261 @@ function jobSummary(job) {
   };
 }
 
+// ---------- 分段并行导出 ----------
+// 按 split_by 指定的整数列把结果切成一段段区间，多个连接同时拉取，再按区间顺序写进同一个文件。
+// 每段先放内存，超过上限就落到 exports 目录里的临时文件（0600，结束即删），内存占用有上限。
+
+const MAX_EXPORT_PARALLEL = 8;
+const DEFAULT_SPLIT_PARALLEL = 4;
+const SPLIT_START_WIDTH = 20000n;
+const SPLIT_MAX_WIDTH = 1n << 50n;
+const SPLIT_MIN_ROWS = 2000; // 一段少于这么多行，下一段区间加宽一倍
+const SPLIT_MAX_ROWS = 20000; // 一段多于这么多行，下一段区间减半
+const SPLIT_STRAGGLER_MS = 3000; // 一段拉取超过这么久（且明显慢于平均）时，由空闲连接重拉
+const SPLIT_BATCH_ROWS = 1000;
+const SPLIT_BATCH_BYTES = 4 * 1024 * 1024; // 一批攒到约这么多字节就交给缓冲区（宽行时防止内存暴涨）
+const SPLIT_CHUNK_BYTES = 64 * 1024 * 1024; // 单段超过这么大时缩小段宽
+const SPLIT_STALL_MS = 5 * 60 * 1000; // 一段查询这么久没收到任何数据，当作连接已断
+const SPLIT_MEM_BYTES = 8 * 1024 * 1024; // 单段在内存里最多放这么多（序列化后），超过就写临时文件
+const DEFAULT_EXPORT_COMPRESS = true; // 只在服务器支持时生效，不改变导出内容
+const AUTO_PARALLEL_MIN_ROWS = 10000; // 没指定 parallel 时，预计行数达到这么多才自动并行
+const PRI_KEY_FLAG = 2;
+
+function writeFull(fd, buf) {
+  let off = 0;
+  while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+}
+
+function readFull(fd, buf, position) {
+  let off = 0;
+  while (off < buf.length) {
+    const n = fs.readSync(fd, buf, off, buf.length - off, position + off);
+    if (n === 0) break;
+    off += n;
+  }
+  return off;
+}
+
+class SpillBuffer {
+  constructor(file) {
+    this.file = file;
+    this.mem = [];
+    this.memBytes = 0;
+    this.fd = null;
+    this.size = 0;
+    this.rows = 0;
+    this.disposed = false;
+  }
+
+  add(rows) {
+    if (this.disposed || !rows.length) return;
+    const buf = v8.serialize(rows);
+    this.rows += rows.length;
+    if (this.fd === null && this.memBytes + buf.length > SPLIT_MEM_BYTES) {
+      this.fd = fs.openSync(this.file, 'wx+', 0o600);
+      activeTempPaths.add(this.file);
+      for (const b of this.mem) this.writeFrame(b);
+      this.mem = [];
+      this.memBytes = 0;
+    }
+    if (this.fd !== null) this.writeFrame(buf);
+    else {
+      this.mem.push(buf);
+      this.memBytes += buf.length;
+    }
+  }
+
+  get bytes() { return this.memBytes + this.size; }
+
+  writeFrame(buf) {
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(buf.length, 0);
+    writeFull(this.fd, head);
+    writeFull(this.fd, buf);
+    this.size += 4 + buf.length;
+  }
+
+  * read() {
+    if (this.fd === null) {
+      for (const b of this.mem) {
+        if (this.disposed) return;
+        yield v8.deserialize(b);
+      }
+      return;
+    }
+    const head = Buffer.alloc(4);
+    let pos = 0;
+    while (!this.disposed && pos < this.size) {
+      if (readFull(this.fd, head, pos) < 4) return;
+      const len = head.readUInt32BE(0);
+      pos += 4;
+      const data = Buffer.allocUnsafe(len);
+      if (readFull(this.fd, data, pos) < len) return;
+      pos += len;
+      yield v8.deserialize(data);
+    }
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.mem = [];
+    if (this.fd !== null) {
+      try { fs.closeSync(this.fd); } catch { /* ignore */ }
+      try { fs.unlinkSync(this.file); } catch { /* ignore */ }
+      activeTempPaths.delete(this.file);
+    }
+  }
+}
+
+// v8 反序列化后二进制值可能变成普通 Uint8Array，转回 Buffer，和单连接导出保持一致。
+function fixBuffers(row) {
+  for (let i = 0; i < row.length; i++) {
+    const v = row[i];
+    if (v && typeof v === 'object' && v instanceof Uint8Array && !Buffer.isBuffer(v)) {
+      row[i] = Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+    }
+  }
+}
+
+function queryFields(c, sql, values) {
+  return new Promise((resolve, reject) => {
+    const settle = trackPending(c, reject);
+    c.query({ sql, values, timeout: READ_TIMEOUT_MS, rowsAsArray: true }, (err, _rows, fields) => settle(() => (err ? reject(err) : resolve(Array.isArray(fields) ? fields : []))));
+  });
+}
+
+// SQL 末尾的 ORDER BY 是否正好按这一结果列升序（写了表名前缀时，表别名也要对上）。
+function ordersBySplitColumn(sql, f) {
+  const m = /\border\s+by\s+(?:`?([\w$]+)`?\.)?`?([\w$]+)`?(?:\s+asc)?\s*;?\s*$/i.exec(stripCommentsKeepQuoted(sql).trim());
+  if (!m || m[2].toLowerCase() !== String(f.name).toLowerCase()) return false;
+  return !m[1] || m[1].toLowerCase() === String(f.table || '').toLowerCase();
+}
+
+// EXPLAIN 必须是传统表格格式（MySQL 8.0.32 起可以把默认格式改成 JSON/TREE），否则读不懂执行计划。
+function isTraditionalPlan(plan) {
+  return Array.isArray(plan) && plan.length > 0 && plan.every((r) => r && 'select_type' in r && 'type' in r && 'rows' in r);
+}
+
+// 没指定 split_by 时自动找分段列：结果里的整数主键列（优先叫 id 的）。
+// checkSize 为 true 时还按 EXPLAIN 的行数估计判断值不值得并行。
+// 返回 { column, est } 或 { reason }（不并行的原因；small 表示只是行数少）。
+async function autoSplit(c, sql, bound, checkSize) {
+  const inner = stripCommentsKeepQuoted(sql).trim().replace(/;\s*$/, '').trim();
+  if (!/^select\b/i.test(inner)) return { reason: '只有以 SELECT 开头的查询能分段', small: true };
+  if (/\b(group\s+by|distinct|union|limit|over)\b/i.test(stripComments(sql))) {
+    return { reason: '查询带 GROUP BY、DISTINCT、UNION、LIMIT 或窗口函数，不能分段', small: true };
+  }
+  let est = null;
+  if (checkSize) {
+    // 先看行数估计：行数少就不值得多开连接，也不再多查字段信息。
+    const plan = await runSimple(c, `EXPLAIN ${inner}`, bound);
+    if (!isTraditionalPlan(plan)) return { reason: '读不懂这个数据库的执行计划格式' };
+    const first = plan[0] || {};
+    const filtered = first.filtered === undefined || first.filtered === null ? 100 : Number(first.filtered);
+    est = Math.round((Number(first.rows) || 0) * filtered / 100);
+    if (est < AUTO_PARALLEL_MIN_ROWS) return { reason: `预计约 ${est} 行`, small: true };
+  }
+  const fields = await queryFields(c, `(${inner}) LIMIT 0`, bound);
+  const lowerNames = fields.map((x) => String(x.name).toLowerCase());
+  if (new Set(lowerNames).size !== lowerNames.length) {
+    return { reason: '结果里有重名列（给重名的列起别名，例如 rs.id AS rs_id，就能自动并行）' };
+  }
+  const cands = fields.filter((f) => (f.flags & PRI_KEY_FLAG) && INT_TYPES.has(f.columnType) && f.columnType !== T.YEAR);
+  if (!cands.length) return { reason: '查询结果里没有整数主键列（把主键 id 加进 SELECT 就能自动并行）' };
+  const pick = cands.find((f) => String(f.name).toLowerCase() === 'id') || cands[0];
+  if (/\border\s+by\b/i.test(stripComments(sql))) {
+    // 只按分段列升序排序时并行结果本来就有序；按其它列排序就不并行，保证顺序。
+    if (!ordersBySplitColumn(sql, pick)) {
+      return { reason: `SQL 按其它列排序（只有不排序或 ORDER BY ${pick.name} 时才能并行，排序可以导出后在 pandas 里做）` };
+    }
+  }
+  return { column: pick.name, est };
+}
+
+// 检查能不能按 split_by 分段。返回 { fields, wrapped, col, lo, hi, field }，
+// 不适合分段时返回 { fallback: 原因 }（改用单连接导出）；split_by 本身填错时抛 SPLIT_INVALID。
+async function planSplit(c, sql, bound, splitBy, timeoutMs) {
+  const inner = stripCommentsKeepQuoted(sql).trim().replace(/;\s*$/, '').trim();
+  if (!/^select\b/i.test(inner)) {
+    return { fallback: '只有以 SELECT 开头的查询能分段（WITH、SHOW 等不支持）' };
+  }
+  // 字段信息用原语句取，保证加密字段识别和字段类型与单连接导出完全一致。
+  const fields = await queryFields(c, `(${inner}) LIMIT 0`, bound);
+  let idx = fields.findIndex((f) => f.name === splitBy);
+  if (idx < 0) {
+    const lower = splitBy.toLowerCase();
+    const hits = [];
+    fields.forEach((f, i) => { if (String(f.name).toLowerCase() === lower) hits.push(i); });
+    if (hits.length === 1) idx = hits[0];
+  }
+  if (idx < 0) {
+    throw new UserError(`split_by 指定的列「${splitBy}」不在查询结果里（要分段需把它加进 SELECT，通常用主键 id）`, 'SPLIT_INVALID');
+  }
+  const f = fields[idx];
+  if (!INT_TYPES.has(f.columnType) || f.columnType === T.YEAR) {
+    throw new UserError(`split_by 列「${f.name}」不是整数类型（分段只能用整数列，最好是自增主键 id）`, 'SPLIT_INVALID');
+  }
+  const names = fields.map((x) => String(x.name).toLowerCase());
+  if (new Set(names).size !== names.length) {
+    return { fallback: '结果里有重名列' };
+  }
+  const col = '_cindy_t.`' + String(f.name).replace(/`/g, '``') + '`';
+  const wrapped = `SELECT * FROM (${inner}) AS _cindy_t`;
+  const plan = await runSimple(c, `EXPLAIN ${wrapped} WHERE ${col} >= 0 AND ${col} < 1`, bound);
+  if (!isTraditionalPlan(plan)) {
+    return { fallback: '读不懂这个数据库的执行计划格式，没法确认能安全分段' };
+  }
+  if (plan.some((r) => /DERIVED|UNION|MATERIALIZED/i.test(String(r.select_type || '')))) {
+    return { fallback: '这条查询带 GROUP BY、DISTINCT、LIMIT、UNION、窗口函数或子查询表，没法按列拆开' };
+  }
+  const first = plan[0] || {};
+  if (/^(ALL|index)$/i.test(String(first.type || ''))) {
+    return { fallback: `按「${f.name}」分段时每一段都要扫全表（这一列可能没有索引）` };
+  }
+  const [mm] = await runSimple(c, `SELECT MIN(${col}) AS lo, MAX(${col}) AS hi FROM (${inner}) AS _cindy_t`, bound, timeoutMs);
+  if (!mm || mm.lo === null || mm.lo === undefined) {
+    return { fallback: '查询结果为空，或分段列全是空值' };
+  }
+  return {
+    fields,
+    wrapped,
+    col,
+    lo: BigInt(String(mm.lo)),
+    hi: BigInt(String(mm.hi)),
+    field: f,
+  };
+}
+
+// CSV 输出：gzip 时写进 gzip 流再落盘；对外接口和 fs.WriteStream 一致（write / once / on / end / destroy）。
+function createCsvOut(claimed, gzip) {
+  const file = fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: 'utf8' });
+  if (!gzip) return file;
+  const gz = zlib.createGzip({ level: 6 });
+  gz.on('error', (err) => file.destroy(err));
+  gz.pipe(file);
+  return {
+    write: (s) => gz.write(s),
+    once: (ev, fn) => gz.once(ev, fn),
+    removeListener: (ev, fn) => gz.removeListener(ev, fn),
+    on: (ev, fn) => { gz.on(ev, fn); file.on(ev, fn); },
+    end: (cb) => {
+      let called = false;
+      const done = (err) => { if (!called) { called = true; cb(err); } };
+      file.once('finish', () => done());
+      file.once('error', done);
+      gz.end();
+    },
+    destroy: () => { gz.destroy(); file.destroy(); },
+  };
+}
+
 function startBackgroundExport(job, ctx) {
   const {
     c, conn, sql, bound, crypt, mode, format, parquet, excelSafe, dir, base, claimed, timeoutMs,
   } = ctx;
+  const extraConns = ctx.extraConns || [];
+  const gzip = !!ctx.gzip;
   activeTempPaths.add(claimed.tmp);
 
   let fields = [];
@@ -1414,8 +1758,12 @@ function startBackgroundExport(job, ctx) {
   let sink = null; // Parquet
   let fdOpen = true;
   const closeFd = () => { if (fdOpen) { fdOpen = false; fs.closeSync(claimed.fd); } };
-  const out = parquet ? null : fs.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: 'utf8' });
+  const out = parquet ? null : createCsvOut(claimed, gzip);
   let abortQuery = null;
+  const notesExtra = Array.isArray(ctx.notes) ? ctx.notes.slice() : [];
+  let parallelInfo = null;
+  const closeExtras = () => { for (const x of extraConns) closeHard(x); };
+  const closeAll = () => { closeHard(c); closeExtras(); };
 
   job.abort = () => {
     if (job.settled) return;
@@ -1428,12 +1776,426 @@ function startBackgroundExport(job, ctx) {
     for (const cid of job.progressCallIds) sendProgress(cid, job.rows);
   }, PROGRESS_EVERY_MS);
 
+  // 拿到字段信息：识别加密列和日期列，建 Parquet 写入器或写 CSV 表头。出错时抛出。
+  const onFields = (f) => {
+    fields = Array.isArray(f) ? f : [];
+    encSet = new Set(fields.map((x, i) => (ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1)).filter((i) => i >= 0));
+    if (encSet.size && !crypt.cipher && mode !== 'cipher') {
+      throw new UserError('结果里有加密字段，但还没有保存字段解密密钥。请先在插件设置里保存，或用 encrypted_fields:"cipher" 保持密文导出。', 'NOT_CONFIGURED');
+    }
+    dateSet = new Set(fields.map((x, i) => (DATETIME_TYPES.has(x.columnType) ? i : -1)).filter((i) => i >= 0));
+    const names = dedupeNames(fields.map((x) => x.name));
+    if (parquet) {
+      kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
+      sink = createParquetSink(claimed.fd, names, kinds);
+      return;
+    }
+    out.write(names.map((n) => csvField(n, excelSafe)).join(',') + '\n');
+  };
+
+  // 处理并写入一行。返回 'cap'（到达行数上限，未写入）、'yield'（刚写完一个 Parquet 行组，应让出事件循环）、
+  // 'drain'（CSV 缓冲已满，应等 drain）或 null。Parquet 编码出错时抛出。
+  const onRow = (row) => {
+    if (job.rows >= EXPORT_MAX_ROWS) return 'cap';
+    for (const i of encSet) {
+      if (mode === 'cipher' || row[i] === null || row[i] === undefined) continue;
+      const d = crypt.cipher.decrypt(row[i]);
+      if (!d.ok) { row[i] = '[解密失败]'; failures++; continue; }
+      row[i] = mode === 'masked' && d.value ? maskSample(d.value) : d.value;
+    }
+    for (const i of dateSet) {
+      if (typeof row[i] === 'string' && row[i].startsWith('0000-00-00')) row[i] = null; // 零日期写成空值
+    }
+    job.rows++;
+    if (parquet) return sink.push(row) ? 'yield' : null;
+    return out.write(row.map((v) => csvField(v, excelSafe)).join(',') + '\n') ? null : 'drain';
+  };
+
+  // 多连接分段拉取，按区间顺序交给 onRow 写入。isStopped() 为 true 时尽快退出。
+  const runParallel = async (split, isStopped) => {
+    const conns = [c, ...extraConns];
+    const { wrapped, col, lo, hi } = split;
+    const windowSize = conns.length * 2 + 2; // 最多领先写入进度这么多段，控制内存和临时文件
+    const chunks = new Map();
+    let cursor = lo;
+    // 起始区间宽度：让每个连接至少分到几段，小表也能并行；之后按每段实际行数自动调整。
+    const perConn = (hi - lo + 1n) / BigInt(conns.length * 4);
+    let width = perConn < 1n ? 1n : (perConn < SPLIT_START_WIDTH ? perConn : SPLIT_START_WIDTH);
+    let nextSeq = 0;
+    let writeSeq = 0;
+    // 分段列可能为 NULL：总是单独查一段 IS NULL（字段信息不一定可靠），
+    // 并放在最前面，和 MySQL 升序排序时 NULL 排在最前一致。
+    let nullPending = true;
+    let workersLeft = conns.length;
+    let firstError = null;
+    let halted = false;
+    let writerWake = null;
+    let advanceWaiters = [];
+    const wakeWriter = () => { const f = writerWake; writerWake = null; if (f) f(); };
+    const wakeWorkers = () => { const list = advanceWaiters; advanceWaiters = []; for (const f of list) f(); };
+    const stopped = () => halted || firstError !== null || isStopped();
+
+    const take = () => {
+      if (nextSeq - writeSeq >= windowSize) return 'wait';
+      if (nullPending) {
+        nullPending = false;
+        return { seq: nextSeq++, where: `${col} IS NULL` };
+      }
+      if (cursor <= hi) {
+        // 段宽不超过剩余区间的 1/(连接数×2)：主键有大段空洞时，不会一段吞掉剩下的全部数据。
+        const cap = (hi - cursor + 1n) / BigInt(conns.length * 2);
+        const w = cap >= 1n && width > cap ? cap : width;
+        const a = cursor;
+        const b = cursor + w;
+        cursor = b;
+        // 段内也按分段列排序：不依赖执行计划，整个文件按分段列升序。
+        return { seq: nextSeq++, where: `${col} >= ${a} AND ${col} < ${b} ORDER BY ${col}` };
+      }
+      return null;
+    };
+
+    // 拉取一段写进 buf。discard() 为 true 时只收不存（这一段已经由别的连接拉完）。
+    const fetchChunk = (cx, where, buf, discard) => new Promise((resolve, reject) => {
+      let batch = [];
+      let batchBytes = 0;
+      let failed = false;
+      let watchdog = null;
+      const settle = () => { failed = true; clearInterval(watchdog); cx.cindyAbort = null; };
+      cx.cindyAbort = (err) => { if (!failed) { settle(); reject(err); } };
+      if (cx._fatalError || cx._closing || (cx.stream && cx.stream.destroyed)) {
+        const err = new Error('连接已断开');
+        err.code = 'CINDY_CONN_CLOSED';
+        err.fatal = true;
+        cx.cindyAbort(err);
+        return;
+      }
+      // 看门狗：很久没收到任何数据（链路被静默丢弃时系统也不报错），当作连接已断。
+      let lastBytes = cx.stream ? cx.stream.bytesRead : 0;
+      let lastActive = Date.now();
+      watchdog = setInterval(() => {
+        const now = cx.stream ? cx.stream.bytesRead : 0;
+        if (now !== lastBytes) { lastBytes = now; lastActive = Date.now(); return; }
+        if (Date.now() - lastActive < SPLIT_STALL_MS) return;
+        const err = new Error(`连接 ${Math.round(SPLIT_STALL_MS / 60000)} 分钟没有收到数据，已断开`);
+        err.code = 'CINDY_STALLED';
+        closeHard(cx, err);
+      }, 10000);
+      const q = cx.query({ sql: `${wrapped} WHERE ${where}`, values: bound, timeout: timeoutMs, rowsAsArray: true });
+      q.on('result', (row) => {
+        if (failed || !Array.isArray(row)) return;
+        if (discard && discard()) { batch = []; batchBytes = 0; return; }
+        batch.push(row);
+        for (const v of row) batchBytes += v === null || v === undefined ? 1 : (typeof v === 'string' || Buffer.isBuffer(v) ? v.length : 8);
+        if (batch.length >= SPLIT_BATCH_ROWS || batchBytes >= SPLIT_BATCH_BYTES) {
+          try { buf.add(batch); } catch (err) { settle(); closeHard(cx); reject(err); return; }
+          batch = [];
+          batchBytes = 0;
+        }
+      });
+      q.on('error', (err) => { if (!failed) { settle(); reject(err); } });
+      q.on('end', () => {
+        if (failed) return;
+        settle();
+        try { if (!(discard && discard())) buf.add(batch); resolve(); } catch (err) { reject(err); }
+      });
+    });
+
+    let avgChunkMs = 0; // 已完成分段的平均耗时（指数平均）
+    let retired = 0;
+    let duplicates = 0;
+    const finishChunk = (chunk, ms) => {
+      chunk.done = true;
+      avgChunkMs = avgChunkMs ? avgChunkMs * 0.8 + ms * 0.2 : ms;
+      const n = chunk.buf.rows;
+      const bytes = chunk.buf.bytes;
+      if ((n > SPLIT_MAX_ROWS || bytes > SPLIT_CHUNK_BYTES) && width > 1n) width /= 2n;
+      else if (n < SPLIT_MIN_ROWS && bytes < SPLIT_CHUNK_BYTES / 4 && width < SPLIT_MAX_WIDTH) width *= 2n;
+      wakeWriter();
+    };
+
+    // 网络上不同连接的速度可能差很多：空闲连接发现某段拖得明显比平时久，就把同一段再拉一遍，
+    // 谁先拉完用谁。重拉的连接也慢时，可以再换一个连接接手（每段同时最多 3 个连接在拉）。
+    // 拉这一段的连接都出错淘汰了（runners 为空），不管等了多久都立刻重拉。
+    const MAX_RUNNERS = 3;
+    const straggler = (cx) => {
+      const multi = conns.filter((x) => !x.retired && !x.exited).length > 1;
+      const limit = Math.max(SPLIT_STRAGGLER_MS, avgChunkMs * 3);
+      const now = Date.now();
+      let best = null;
+      for (const ch of chunks.values()) {
+        if (ch.done || ch.runners.has(cx)) continue;
+        if (ch.runners.size > 0) {
+          if (!multi || ch.runners.size >= MAX_RUNNERS) continue;
+          let latest = 0;
+          for (const st of ch.runners.values()) if (st > latest) latest = st;
+          if (now - latest < limit) continue;
+        }
+        if (!best || ch.seq < best.seq) best = ch;
+      }
+      return best;
+    };
+
+    const retire = (x) => {
+      if (x.retired) return;
+      x.retired = true;
+      retired++;
+      closeHard(x);
+    };
+    // 停掉另一个连接上多余的拉取。能确认连接号时只停那条查询，否则断开该连接。
+    const stopRunner = (killer, r, chunk) => {
+      if (r.retired || r.exited || r === killer) return;
+      if (r.cindyServerId) {
+        r.killedAt = Date.now();
+        killer.query({ sql: `KILL QUERY ${r.cindyServerId}` }, () => { /* 已结束或失败都无妨 */ });
+        // 服务器可能早已发完、数据还在路上，停查询不起作用：几秒后还没结束就断开这个连接。
+        setTimeout(() => { if (!halted && chunk.runners.has(r)) retire(r); }, 5000);
+      } else {
+        retire(r);
+      }
+    };
+    const ER_QUERY_INTERRUPTED = 1317;
+    const wasKilled = (cx, err) => err && err.errno === ER_QUERY_INTERRUPTED && cx.killedAt && Date.now() - cx.killedAt < 120000;
+
+    // cx 先拉完这一段：比它更早开始、还没拉完的连接明显更慢，断开（不能只停查询：服务器可能早已
+    // 发完，剩下的数据还在路上）；比它晚开始的重拉只停掉那条查询。
+    const win = (chunk, cx, buf) => {
+      const myStart = chunk.runners.get(cx);
+      chunk.runners.delete(cx);
+      chunk.buf = buf;
+      finishChunk(chunk, Date.now() - myStart);
+      for (const [r, st] of chunk.runners) {
+        if (st <= myStart) retire(r);
+        else stopRunner(cx, r, chunk);
+      }
+    };
+
+    // 用 cx 拉一段（第一次拉或重拉）。连接本身出错时抛出。
+    let bufSeq = 0;
+    const runChunk = async (cx, chunk) => {
+      chunk.runners.set(cx, Date.now());
+      let buf = null;
+      try {
+        for (let attempt = 0; ; attempt++) {
+          buf = new SpillBuffer(`${claimed.full}.${chunk.seq}-${bufSeq++}.chunk.part`);
+          try {
+            await fetchChunk(cx, chunk.where, buf, () => chunk.done);
+          } catch (err) {
+            buf.dispose();
+            buf = null;
+            if (halted) return; // 数据已全部写完，正在断开多余的下载
+            if (cx.retired) throw err;
+            if (chunk.done) {
+              // 这一段已由别的连接拉完，本连接的查询被停掉：接着干别的。
+              if (wasKilled(cx, err)) return;
+              // 这一段已经拉完，本连接却出了别的错：还有别的连接时只淘汰这个连接，不影响导出。
+              if (conns.some((x) => x !== cx && !x.retired && !x.exited)) { retire(cx); return; }
+              throw err;
+            }
+            // 停止指令晚到、误停了这一段：重拉（最多 3 次）。
+            if (attempt < 3 && wasKilled(cx, err)) continue;
+            throw err;
+          }
+          if (chunk.done) return; // 别的连接先拉完了（finally 里释放 buf）
+          win(chunk, cx, buf);
+          buf = null;
+          return;
+        }
+      } finally {
+        if (buf) buf.dispose();
+        chunk.runners.delete(cx);
+      }
+    };
+
+    const idleWait = () => new Promise((r) => {
+      const done = () => { clearTimeout(timer); r(); };
+      const timer = setTimeout(done, 500);
+      advanceWaiters.push(done);
+    });
+
+    const worker = async (cx) => {
+      try {
+        for (;;) {
+          if (stopped() || cx.retired) return;
+          const t = take();
+          if (t === 'wait' || t === null) {
+            const victim = straggler(cx);
+            if (victim) {
+              duplicates++;
+              await runChunk(cx, victim);
+              continue;
+            }
+            if (t === null && Array.from(chunks.values()).every((ch) => ch.done)) return;
+            await idleWait();
+            continue;
+          }
+          const chunk = { seq: t.seq, where: t.where, buf: null, done: false, runners: new Map() };
+          chunks.set(t.seq, chunk);
+          await runChunk(cx, chunk);
+        }
+      } catch (err) {
+        if (cx.retired || halted) return; // 被淘汰的慢连接
+        // 断线、超时这类连接错误：还有别的连接在干活，就只淘汰这个连接，
+        // 它没拉完的段（已没有连接在拉）由别的连接立刻重拉。
+        if (firstError === null && !stopped() && isConnError(err)
+          && conns.some((x) => x !== cx && !x.retired && !x.exited)) {
+          retire(cx);
+          wakeWorkers();
+          return;
+        }
+        if (firstError === null) firstError = err;
+        for (const x of conns) closeHard(x);
+        wakeWorkers();
+      } finally {
+        cx.exited = true;
+        workersLeft--;
+        wakeWriter();
+        wakeWorkers();
+      }
+    };
+
+    const workerDone = Promise.all(conns.map((x) => worker(x)));
+    let sinceYield = 0;
+    let hitCap = false;
+    try {
+      outer:
+      for (;;) {
+        if (firstError) throw firstError;
+        if (isStopped()) return { capped: false };
+        const chunk = chunks.get(writeSeq);
+        if (!chunk || !chunk.done) {
+          if (!chunk && workersLeft === 0) {
+            if (cursor <= hi || nullPending) throw new Error('分段导出意外中断：还有数据没拉取');
+            break;
+          }
+          // 所有段都已写完：剩下的连接只是在收多余的重拉数据，不用等。
+          if (!chunk && cursor > hi && !nullPending && chunks.size === 0) break;
+          if (workersLeft === 0) throw new Error('分段导出意外中断：所有连接都已断开');
+          await new Promise((r) => { writerWake = r; });
+          continue;
+        }
+        for (const rows of chunk.buf.read()) {
+          for (const row of rows) {
+            if (isStopped() || firstError) continue outer;
+            if (!Array.isArray(row) || row.length !== fields.length) continue;
+            fixBuffers(row);
+            const r = onRow(row);
+            if (r === 'cap') { hitCap = true; break outer; }
+            if (r === 'drain') {
+              await new Promise((res) => {
+                const done = () => { clearTimeout(timer); out.removeListener('drain', done); res(); };
+                const timer = setTimeout(done, 1000);
+                out.once('drain', done);
+              });
+              sinceYield = 0;
+            } else if (r === 'yield' || ++sinceYield >= 5000) {
+              sinceYield = 0;
+              await new Promise((res) => setImmediate(res));
+            }
+          }
+        }
+        chunk.buf.dispose();
+        chunks.delete(writeSeq);
+        writeSeq++;
+        wakeWorkers();
+      }
+      if (hitCap) {
+        halted = true;
+        for (const x of conns) closeHard(x);
+        wakeWorkers();
+      } else if (workersLeft > 0) {
+        // 数据已全部写完，断开还在收多余数据的连接（服务器上的查询已经发完，只是还在路上）。
+        halted = true;
+        for (const x of conns) if (x.cindyAbort) closeHard(x);
+        wakeWorkers();
+      }
+      await workerDone;
+      if (firstError && !hitCap) throw firstError;
+      parallelInfo = {
+        splitBy: ctx.splitBy, auto: ctx.autoChosen || undefined, connections: conns.length, chunks: writeSeq,
+        slowConnectionsDropped: retired || undefined, rerunChunks: duplicates || undefined,
+      };
+      return { capped: hitCap };
+    } finally {
+      for (const ch of chunks.values()) if (ch.buf) ch.buf.dispose();
+      chunks.clear();
+    }
+  };
+
   (async () => {
     let hardTimer = null;
+    const prepStarted = Date.now();
     try {
-      try { await runSimple(c, `SET SESSION max_execution_time = ${timeoutMs}`); } catch { /* 忽略 */ }
-      try { await runSimple(c, 'SET SESSION net_write_timeout = 600'); } catch { /* 忽略 */ }
-      await runSimple(c, 'START TRANSACTION READ ONLY');
+      // 准备阶段取消：能确认连接号时先用空闲的额外连接停掉服务器上正在跑的查询（如 MIN/MAX），
+      // 再断开所有连接；断开会让等待中的查询立即报错。
+      abortQuery = () => {
+        const killer = extraConns.find((x) => !x.retired);
+        if (!killer || !c.cindyServerId) { closeAll(); return; }
+        let done = false;
+        const finish = () => { if (!done) { done = true; closeAll(); } };
+        try { killer.query({ sql: `KILL QUERY ${c.cindyServerId}` }, finish); } catch { finish(); }
+        setTimeout(finish, 2000);
+      };
+      const all = [c, ...extraConns];
+      for (const x of all) {
+        try { await runSimple(x, `SET SESSION max_execution_time = ${timeoutMs}`); } catch { /* 忽略 */ }
+        try { await runSimple(x, 'SET SESSION net_write_timeout = 600'); } catch { /* 忽略 */ }
+        if (extraConns.length) {
+          // 只有服务器报的连接号和握手时拿到的一致，才允许用 KILL QUERY 停掉多余的重拉，
+          // 避免中间代理改写连接号时误停别人的查询。
+          try {
+            const [r] = await runSimple(x, 'SELECT CONNECTION_ID() AS id, @@server_uuid AS su');
+            if (r && Number(r.id) === x.threadId && r.su) { x.cindyServerId = Number(r.id); x.cindyServerUuid = String(r.su); }
+          } catch { /* 忽略（如 MariaDB 没有 server_uuid）：只用断开连接的方式停止 */ }
+          // 一致性快照只在 REPEATABLE READ 下生效（有的云数据库默认 READ COMMITTED）。
+          try { await runSimple(x, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); } catch { /* 忽略 */ }
+        }
+      }
+      // 地址背后可能是负载均衡、连到不同实例：所有连接都在同一台服务器上才允许用 KILL QUERY。
+      if (extraConns.length) {
+        const uuids = new Set(all.map((x) => x.cindyServerUuid || ''));
+        if (uuids.size !== 1 || uuids.has('')) for (const x of all) x.cindyServerId = undefined;
+      }
+      let splitBy = ctx.splitBy;
+      if (extraConns.length) {
+        // 多个连接同时开一致性快照，各段读到的是同一时刻附近的数据。
+        const started = await Promise.allSettled(all.map((x) => runSimple(x, 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')));
+        const bad = started.find((r) => r.status === 'rejected');
+        if (bad) {
+          if (job.cancelRequested) throw bad.reason;
+          // 部分兼容 MySQL 的数据库不支持这个写法：改用单连接导出，不让导出失败。
+          notesExtra.push(`没有分段并行：数据库不支持一致性快照（${String((bad.reason && (bad.reason.sqlMessage || bad.reason.message)) || bad.reason).slice(0, 120)}），已改用单个连接导出。`);
+          splitBy = '';
+          closeExtras();
+          extraConns.length = 0;
+          try { await runSimple(c, 'ROLLBACK'); } catch { /* 忽略 */ }
+          await runSimple(c, 'START TRANSACTION READ ONLY');
+        }
+      } else {
+        await runSimple(c, 'START TRANSACTION READ ONLY');
+      }
+      let split = null;
+      if (splitBy) {
+        try {
+          split = await planSplit(c, sql, bound, splitBy, timeoutMs);
+        } catch (err) {
+          if (job.cancelRequested) throw err;
+          // split_by 填错或分段准备出错都不让导出失败，改用单连接导出并在 note 里说明原因。
+          split = {
+            fallback: err instanceof UserError
+              ? err.message
+              : `分段准备失败（${String((err && (err.sqlMessage || err.message)) || err).slice(0, 200)}）`,
+          };
+        }
+        if (split.fallback) {
+          notesExtra.push(`没有分段并行：${split.fallback}，已改用单个连接导出。`);
+          split = null;
+          closeExtras();
+        } else if (/\border\s+by\b/i.test(stripComments(sql)) && !ordersBySplitColumn(sql, split.field)) {
+          // 只按分段列升序排序时文件本来就是这个顺序，不用提示。
+          notesExtra.push(`分段导出时整个文件按「${split.field.name}」升序排列，SQL 里的 ORDER BY 没有生效。`);
+        }
+      }
+      abortQuery = null;
       if (job.cancelRequested) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
       if (excelSafe) out.write('\ufeff');
 
@@ -1443,7 +2205,7 @@ function startBackgroundExport(job, ctx) {
           if (finished) return;
           finished = true;
           clearTimeout(hardTimer);
-          closeQuietly(c);
+          closeAll();
           reject(err);
         };
         const end = parquet
@@ -1469,58 +2231,41 @@ function startBackgroundExport(job, ctx) {
             `导出已超过 ${job.timeoutMinutes} 分钟上限，已停止。可以按时间或主键 ID 分段导出，或在 mysql_export 中调大 timeout_minutes（最高 ${MAX_EXPORT_TIMEOUT_MINUTES} 分钟）。`,
             'EXPORT_TIMEOUT',
           ));
-        }, timeoutMs);
+        }, Math.max(1000, timeoutMs - (Date.now() - prepStarted)));
 
+        if (split) {
+          try { onFields(split.fields); } catch (err) { fail(err); return; }
+          runParallel(split, () => finished).then((r) => {
+            if (finished) return;
+            if (r && r.capped) capped = true;
+            finished = true;
+            end();
+          }, fail);
+          return;
+        }
+
+        c.cindyAbort = fail; // 断线时流式查询收不到错误，由连接的 error 事件转告
         const q = c.query({ sql, values: bound, timeout: timeoutMs, rowsAsArray: true });
         q.on('fields', (f) => {
           if (finished || fields.length) return; // 只导出第一个结果集
-          fields = Array.isArray(f) ? f : [];
-          encSet = new Set(fields.map((x, i) => (ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1)).filter((i) => i >= 0));
-          if (encSet.size && !crypt.cipher && mode !== 'cipher') {
-            fail(new UserError('结果里有加密字段，但还没有保存字段解密密钥。请先在插件设置里保存，或用 encrypted_fields:"cipher" 保持密文导出。', 'NOT_CONFIGURED'));
-            return;
-          }
-          dateSet = new Set(fields.map((x, i) => (DATETIME_TYPES.has(x.columnType) ? i : -1)).filter((i) => i >= 0));
-          const names = dedupeNames(fields.map((x) => x.name));
-          if (parquet) {
-            kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
-            try { sink = createParquetSink(claimed.fd, names, kinds); } catch (err) { fail(err); }
-            return;
-          }
-          out.write(names.map((n) => csvField(n, excelSafe)).join(',') + '\n');
+          try { onFields(f); } catch (err) { fail(err); }
         });
         q.on('result', (row) => {
           if (finished || !Array.isArray(row) || row.length !== fields.length) return;
-          if (job.rows >= EXPORT_MAX_ROWS) {
+          let r;
+          try { r = onRow(row); } catch (err) { fail(err); return; }
+          if (r === 'cap') {
             capped = true;
             finished = true;
-            closeQuietly(c);
+            closeHard(c);
             end();
             return;
           }
-          for (const i of encSet) {
-            if (mode === 'cipher' || row[i] === null || row[i] === undefined) continue;
-            const d = crypt.cipher.decrypt(row[i]);
-            if (!d.ok) { row[i] = '[解密失败]'; failures++; continue; }
-            row[i] = mode === 'masked' && d.value ? maskSample(d.value) : d.value;
-          }
-          for (const i of dateSet) {
-            if (typeof row[i] === 'string' && row[i].startsWith('0000-00-00')) row[i] = null; // 零日期写成空值
-          }
-          job.rows++;
-          if (parquet) {
-            try {
-              // 每完成一个行组的同步编码后让出事件循环，保证进度心跳、状态查询与取消指令及时响应。
-              if (sink.push(row)) {
-                c.pause();
-                setImmediate(() => { if (!finished) c.resume(); });
-              }
-            } catch (err) {
-              fail(err);
-            }
-            return;
-          }
-          if (!out.write(row.map((v) => csvField(v, excelSafe)).join(',') + '\n')) {
+          if (r === 'yield') {
+            // 每完成一个行组的同步编码后让出事件循环，保证进度心跳、状态查询与取消指令及时响应。
+            c.pause();
+            setImmediate(() => { if (!finished) c.resume(); });
+          } else if (r === 'drain') {
             c.pause();
             out.once('drain', () => { if (!finished) c.resume(); });
           }
@@ -1561,9 +2306,11 @@ function startBackgroundExport(job, ctx) {
         if (columns.some((col, i) => DECIMAL_TYPES.has(fields[i].columnType) && !col.encrypted)) notes.push('DECIMAL 列按文本保存以保证精确，计算前用 pd.to_numeric 或 decimal.Decimal 转换。');
       } else {
         notes.push('NULL 和空字符串在文件里都是空值，读入后都是 NaN；零日期 0000-00-00 写成了空值。');
+        if (gzip) notes.push('文件是 gzip 压缩的 CSV，pandas 按扩展名自动解压，命令行可用 gunzip 解开。');
       }
       if (excelSafe) notes.push('Excel 模式下以 = + - @ 开头的值前面加了单引号，防止被当成公式。');
       if (encSet.size && mode === 'plain') notes.push('文件里加密字段是明文，用完请删除，不要外传。');
+      notes.push(...notesExtra);
 
       job.finishedAt = Date.now();
       const elapsedSeconds = Math.max(0, Math.round((job.finishedAt - job.startedAt) / 1000));
@@ -1572,11 +2319,14 @@ function startBackgroundExport(job, ctx) {
         kind: 'export',
         job_id: job.id,
         format,
+        gzip: gzip || undefined,
         file: rel,
         absolutePath: target.full,
         rows: job.rows,
         bytes: fs.statSync(target.full).size,
         elapsedSeconds,
+        compress: ctx.compress || undefined,
+        parallel: parallelInfo || undefined,
         columns,
         encryptedFields: encSet.size ? mode : undefined,
         pandas: `import pandas as pd\ndf = ${snippet}`,
@@ -1598,7 +2348,7 @@ function startBackgroundExport(job, ctx) {
       clearInterval(ticker);
       abortQuery = null;
       activeTempPaths.delete(claimed.tmp);
-      closeQuietly(c);
+      closeAll();
       job.settled = true;
       wakeJobWaiters(job);
     }
@@ -1618,10 +2368,26 @@ async function exportCsv(request) {
   const timeoutMs = timeoutMinutes * 60 * 1000;
   const mode = ['plain', 'masked', 'cipher'].includes(p.encryptedMode) ? p.encryptedMode : 'plain';
   // 默认 Parquet；只要了 Excel BOM 没指定格式时按 CSV（BOM 只对 CSV 有意义）。
-  const format = p.format === undefined || p.format === null || p.format === '' ? (p.bom === true ? 'csv' : 'parquet') : p.format;
+  const gzip = p.gzip === true;
+  const format = p.format === undefined || p.format === null || p.format === '' ? (p.bom === true || gzip ? 'csv' : 'parquet') : p.format;
   if (format !== 'csv' && format !== 'parquet') throw new UserError('format 只能是 csv 或 parquet。');
   const parquet = format === 'parquet';
   const excelSafe = !parquet && p.bom === true;
+  if (gzip && parquet) throw new UserError('gzip 只用于 CSV；Parquet 文件本身已经压缩过，不需要再 gzip。');
+  if (gzip && excelSafe) throw new UserError('Excel 不能直接打开 .csv.gz 文件；要给 Excel 用请去掉 gzip，只给 pandas 用请去掉 excel_bom。');
+  let compress = p.compress === undefined || p.compress === null ? DEFAULT_EXPORT_COMPRESS : p.compress === true;
+  const splitBy = typeof p.splitBy === 'string' ? p.splitBy.trim().replace(/^`|`$/g, '') : '';
+  let parallel = null; // null = 自动决定
+  if (p.parallel !== undefined && p.parallel !== null && p.parallel !== '') {
+    parallel = Number(p.parallel);
+    if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_EXPORT_PARALLEL) {
+      throw new UserError(`parallel 必须是 1–${MAX_EXPORT_PARALLEL} 之间的整数。`);
+    }
+  } else if (splitBy) {
+    parallel = DEFAULT_SPLIT_PARALLEL;
+  }
+  let splitColumn = splitBy;
+  let autoChosen = false;
   const workdir = typeof p.workdir === 'string' ? p.workdir : '';
   if (!workdir || !path.isAbsolute(workdir) || !fs.existsSync(workdir)) {
     throw new UserError('拿不到当前任务的本地工作目录，无法导出文件。', 'NO_WORKDIR');
@@ -1640,11 +2406,14 @@ async function exportCsv(request) {
   let c = null;
   let claimed = null;
   let handedOff = false;
+  const extraConns = [];
+  const notes = [];
 
   if (exportId) {
     pendingExportAborts.set(exportId, () => {
       cancelled = true;
-      closeQuietly(c);
+      closeHard(c);
+      for (const x of extraConns) closeHard(x);
     });
   }
   const checkCancelled = () => {
@@ -1652,17 +2421,80 @@ async function exportCsv(request) {
   };
 
   try {
-    c = await openConnection(conn, password);
+    try {
+      c = await openConnection(conn, password, { compress });
+    } catch (err) {
+      // 少数代理或旧版服务器不支持协议压缩：不带压缩再连一次，不影响导出本身。
+      // 只在握手或协议层面出错时重试；连不上、密码错、连接数满等直接报错。
+      const protocolError = err && /^(PROTOCOL_|ER_NET_|ER_HANDSHAKE_|Z_|ECONNRESET$|EPIPE$)/.test(String(err.code || ''));
+      if (!compress || cancelled || !protocolError) throw err;
+      compress = false;
+      notes.push('这个连接不支持网络压缩，已改为不压缩传输。');
+      c = await openConnection(conn, password);
+    }
+    if (compress && !(c.config && c.config.compress)) {
+      compress = false; // 服务器没有协商压缩，按不压缩传输
+      notes.push('数据库不支持网络压缩，已按不压缩传输。');
+    }
     checkCancelled();
     await normalizeSqlMode(c);
     checkCancelled();
     const crypt = (await prepareCrypt(c, conn, request, encIdx.length > 0)) || { rules: conn.encrypted, cipher: null };
     const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
     checkCancelled();
+    if (!splitColumn && (parallel === null || parallel > 1)) {
+      let auto;
+      try {
+        // 探测语句也放在只读事务里执行，和正式导出一样有只读保护。
+        await runSimple(c, 'START TRANSACTION READ ONLY');
+        try {
+          auto = await autoSplit(c, sql, bound, parallel === null);
+        } finally {
+          try { await runSimple(c, 'ROLLBACK'); } catch { /* 忽略 */ }
+        }
+      } catch (err) {
+        if (cancelled) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+        auto = { reason: '自动判断失败' };
+      }
+      checkCancelled();
+      if (auto.column) {
+        splitColumn = auto.column;
+        autoChosen = parallel === null;
+        if (parallel === null) parallel = DEFAULT_SPLIT_PARALLEL;
+      } else {
+        if (parallel !== null) notes.push(`没有分段并行：${auto.reason}，已改用单个连接导出。`);
+        else if (!auto.small) notes.push(`未自动并行：${auto.reason}。`);
+        parallel = 1;
+      }
+    }
+    if (parallel === null) parallel = 1;
+    if (parallel > 1) {
+      // 额外连接在这里一次建好，后台导出不再需要数据库密码。
+      const opened = await Promise.allSettled(Array.from({ length: parallel - 1 }, async () => {
+        const x = await openConnection(conn, password, { compress });
+        try {
+          await normalizeSqlMode(x);
+        } catch (err) {
+          closeQuietly(x);
+          throw err;
+        }
+        if (cancelled) {
+          closeQuietly(x);
+          throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
+        }
+        extraConns.push(x);
+        return x;
+      }));
+      checkCancelled();
+      if (opened.some((r) => r.status === 'rejected')) {
+        notes.push(`只建立了 ${extraConns.length + 1} 个连接（请求 ${parallel} 个，可能超过了数据库的连接数限制）。`);
+      }
+    }
+    checkCancelled();
 
     const dir = ensureExportDir(workdir);
     const base = safeFileName(p.fileName);
-    claimed = claimTemp(dir, base, format);
+    claimed = claimTemp(dir, base, gzip ? 'csv.gz' : format);
 
     const jobId = 'exp_' + nodeCrypto.randomBytes(6).toString('hex');
     const job = {
@@ -1692,6 +2524,7 @@ async function exportCsv(request) {
     handedOff = true;
     startBackgroundExport(job, {
       c, conn, sql, bound, crypt, mode, format, parquet, excelSafe, dir, base, claimed, timeoutMs,
+      gzip, compress, extraConns, splitBy: parallel > 1 ? splitColumn : '', autoChosen, notes,
     });
 
     await waitJob(job, waitSeconds * 1000, exportId);
@@ -1709,6 +2542,7 @@ async function exportCsv(request) {
         try { fs.unlinkSync(claimed.tmp); } catch { /* ignore */ }
       }
       closeQuietly(c);
+      for (const x of extraConns) closeQuietly(x);
     }
     if (cancelled) throw new UserError('导出已取消，未生成文件。', 'EXPORT_CANCELLED');
     throw friendlyError(err, conn, 'read');

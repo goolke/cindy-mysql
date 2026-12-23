@@ -6,8 +6,8 @@
   "icon": "assets/icon.png",
   "description": "让 AI 查询、修改和导出 MySQL 数据库，支持自动解密 AES 加密字段。数据库密码和字段密钥由 Cindy 加密保管，不会出现在对话里。",
   "whenToUse": "需要查询、统计、分析 MySQL 数据库里的数据，查看表结构，新增、更新、删除记录，修改表结构，或把查询结果导出成文件给 pandas 等脚本分析时找我",
-  "version": "1.11.0",
-  "releaseNotes": "mysql_export 支持后台异步导出并新增 mysql_export_status 工具：默认同步等待最多 45 秒，未完成时自动转入后台继续导出并返回 job_id，之后通过 mysql_export_status 轮询进度、等待完成或取消，单次后台导出最长支持 2 小时（可通过 timeout_minutes 调整至最高 4 小时），解决大表或慢查询导出撞上 15 分钟或工具调用超时的问题。同时优化 Parquet 行组写入让出事件循环并调大会话 net_write_timeout，减少大导出中途卡顿或断连。",
+  "version": "1.12.0",
+  "releaseNotes": "mysql_export 默认更快：网络传输压缩默认开启（数据库不支持时自动不压缩）；结果预计不少于 1 万行且含整数主键时，自动按主键分段、用 4 个连接并行拉取，合成一个按主键升序的文件，关联查询（JOIN）同样适用；某个连接明显慢或断线时，它的分段由其它连接接手。带 GROUP BY、DISTINCT、UNION、LIMIT、按其它列排序或有重名列的查询照旧单连接导出，并在 note 里说明原因。新增可选参数 parallel（1–8，传 1 恢复单连接）、split_by（指定分段列）、compress、gzip（CSV 输出 .csv.gz）。取消导出时立即停止数据库上的查询并清理临时文件。",
   "entry": "main.js",
   "command": "mysql",
   "settingsHtml": "settings.html",
@@ -122,7 +122,7 @@
     },
     {
       "name": "mysql_export",
-      "description": "把一条只读 SQL 的全部结果导出为文件（默认 Parquet，可选 CSV），写入当前任务工作目录下的 exports/ 文件夹（自动建目录并放一个忽略全部内容的 .gitignore；同名不覆盖，自动加序号）。数据边查边写，不经过对话、不受 mysql_query 的行数限制，最多 2000 万行。默认在本次调用中同步等待最多 45 秒（可通过 wait_seconds 调整）：45 秒内完成直接返回文件路径、行数、字段类型和可直接运行的 pandas 读取代码；超过 45 秒未完成不会报错或中断，而是转入后台继续导出（最长默认 120 分钟，可通过 timeout_minutes 调至最高 240 分钟）并返回 job_id，之后调用 mysql_export_status 继续等待结果、查看进度或取消。Parquet 自带字段类型、文件小、读得快，读取需要本机装有 pyarrow（没有时先 pip install pyarrow）；用户要用 Excel 打开、要 CSV 文件或无法安装 pyarrow 时传 format:\"csv\"。加密字段默认导出为明文，用完应提醒用户删除文件。",
+      "description": "把一条只读 SQL 的全部结果导出为文件（默认 Parquet，可选 CSV），写入当前任务工作目录下的 exports/ 文件夹（自动建目录并放一个忽略全部内容的 .gitignore；同名不覆盖，自动加序号）。数据边查边写，不经过对话、不受 mysql_query 的行数限制，最多 2000 万行。默认在本次调用中同步等待最多 45 秒（可通过 wait_seconds 调整）：45 秒内完成直接返回文件路径、行数、字段类型和可直接运行的 pandas 读取代码；超过 45 秒未完成不会报错或中断，而是转入后台继续导出（最长默认 120 分钟，可通过 timeout_minutes 调至最高 240 分钟）并返回 job_id，之后调用 mysql_export_status 继续等待结果、查看进度或取消。Parquet 自带字段类型、文件小、读得快，读取需要本机装有 pyarrow（没有时先 pip install pyarrow）；用户要用 Excel 打开、要 CSV 文件或无法安装 pyarrow 时传 format:\"csv\"。加密字段默认导出为明文，用完应提醒用户删除文件。 提速默认已开，一般不用传额外参数：网络压缩默认开启；结果预计不少于 1 万行、SQL 是普通明细查询（不带 GROUP BY / DISTINCT / UNION / LIMIT）且 SELECT 结果里有整数主键（如 id）时，自动按主键分段、用 4 个连接并行拉取，连接慢或断线时由其它连接接手，最后合成一个按主键排好序的文件。写 SQL 时：① 导出明细要把主键 id 放进 SELECT，否则不能并行；② 不要 ORDER BY 其它列（会关闭并行，排序导出后在 pandas 里做），不排序或 ORDER BY id 都可以；③ 关联查询（JOIN）同样能并行：把主表的主键 id 放进 SELECT；两个表都有的同名列（如 id、status、create_time）要起别名，结果里有重名列会退回单连接；④ 百万行以上的表传 parallel:8；⑤ 只要汇总数字时用 mysql_query + GROUP BY，不要导出明细；⑥ 只有必须保留 SQL 里按其它列的排序、或数据库连接数很紧张时才传 parallel:1。返回的 parallel 字段说明实际用了几个连接，note 里会写没有并行的原因。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -186,6 +186,24 @@
             "minimum": 1,
             "maximum": 240,
             "description": "后台导出最长允许运行多少分钟（默认 120，上限 240）"
+          },
+          "compress": {
+            "type": "boolean",
+            "description": "MySQL 网络传输压缩，默认开启（数据库不支持时自动按不压缩传输，不影响文件内容）。一般不用传，排查网络问题时才传 false。"
+          },
+          "split_by": {
+            "type": "string",
+            "description": "按哪一列分段并行，一般不用传：不传时自动用结果里的整数主键（优先 id）。只有结果里没有主键、但有其它带索引的整数列时才指定这一列（必须在 SELECT 结果里）。这一列在导出期间不能被修改（主键最合适），否则可能重复或漏行；分段后文件按这一列升序排列，SQL 里按其它列的 ORDER BY 不生效。传了 split_by 不传 parallel 时用 4 个连接。"
+          },
+          "parallel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "同时使用几个数据库连接（1–8）。不传时自动决定：结果预计不少于 1 万行且含整数主键时用 4 个，否则 1 个。百万行以上的表可传 8；传 1 强制单连接（不分段，严格保留 SQL 的 ORDER BY 顺序）。"
+          },
+          "gzip": {
+            "type": "boolean",
+            "description": "仅 CSV：输出 gzip 压缩的 .csv.gz（pandas 可直接读取），体积通常只有原来的几分之一。没指定 format 时会按 CSV 导出；不能和 excel_bom 同时使用。做分析优先用默认的 Parquet（自带压缩和字段类型），不需要这个选项。"
           }
         },
         "required": [

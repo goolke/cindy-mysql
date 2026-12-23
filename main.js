@@ -87,6 +87,10 @@ function buildParams(tool, args, conn, callId) {
       bom: args.excel_bom === true,
       waitSeconds: args.wait_seconds,
       timeoutMinutes: args.timeout_minutes,
+      compress: args.compress,
+      parallel: args.parallel,
+      splitBy: args.split_by,
+      gzip: args.gzip === true,
       workdir: ctx.workdir,
       exportId: callId,
     };

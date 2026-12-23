@@ -16811,7 +16811,7 @@ var require_auth_switch = __commonJS({
 var require_compressed_protocol = __commonJS({
   "node_modules/mysql2/lib/compressed_protocol.js"(exports2, module2) {
     "use strict";
-    var zlib = require("zlib");
+    var zlib2 = require("zlib");
     var PacketParser = require_packet_parser();
     var MIN_COMPRESS_LENGTH = 50;
     var MAX_SYNC_INFLATE_LENGTH = 16384;
@@ -16853,7 +16853,7 @@ var require_compressed_protocol = __commonJS({
         if (deflatedLength <= MAX_SYNC_INFLATE_LENGTH) {
           let data;
           try {
-            data = zlib.inflateSync(body, { maxOutputLength: deflatedLength });
+            data = zlib2.inflateSync(body, { maxOutputLength: deflatedLength });
           } catch (err) {
             connection._handleNetworkError(err);
             return;
@@ -16865,7 +16865,7 @@ var require_compressed_protocol = __commonJS({
       }
       if (deflatedLength !== 0) {
         connection.inflateQueue.push((task) => {
-          zlib.inflate(body, { maxOutputLength: deflatedLength }, (err, data) => {
+          zlib2.inflate(body, { maxOutputLength: deflatedLength }, (err, data) => {
             if (err) {
               connection._handleNetworkError(err);
               return;
@@ -16921,7 +16921,7 @@ var require_compressed_protocol = __commonJS({
         if (packetLen <= MAX_SYNC_DEFLATE_LENGTH) {
           let compressed;
           try {
-            compressed = zlib.deflateSync(buffer);
+            compressed = zlib2.deflateSync(buffer);
           } catch (err) {
             connection._handleFatalError(err);
             return;
@@ -16937,7 +16937,7 @@ var require_compressed_protocol = __commonJS({
         }
       }
       connection.deflateQueue.push((task) => {
-        zlib.deflate(buffer, (err, compressed) => {
+        zlib2.deflate(buffer, (err, compressed) => {
           if (err) {
             connection._handleFatalError(err);
             return;
@@ -26487,6 +26487,8 @@ var readline = require("node:readline");
 var nodeCrypto = require("node:crypto");
 var fs2 = require("node:fs");
 var path = require("node:path");
+var v8 = require("node:v8");
+var zlib = require("node:zlib");
 var mysql = require_mysql2();
 var { ByteWriter: ByteWriter2, ParquetWriter: ParquetWriter2 } = (init_node2(), __toCommonJS(node_exports));
 var PASSWORD_SECRET = "db_password";
@@ -26591,7 +26593,7 @@ function readPassword(request) {
   }
   return value;
 }
-function openConnection(conn, password) {
+function openConnection(conn, password, extra) {
   const options = {
     host: conn.host,
     port: conn.port,
@@ -26611,16 +26613,54 @@ function openConnection(conn, password) {
   if (conn.sslMode === "verify") options.ssl = { rejectUnauthorized: true };
   if (conn.sslMode === "no-verify") options.ssl = { rejectUnauthorized: false };
   if (conn.serverPublicKey) options.serverPublicKey = conn.serverPublicKey;
+  if (extra && extra.compress) options.compress = true;
+  options.keepAliveInitialDelay = 3e4;
   return new Promise((resolve, reject) => {
     const c = mysql.createConnection(options);
     c.connect((err) => err ? reject(err) : resolve(c));
-    c.on("error", () => {
-    });
+    c.on("error", (err) => failPending(c, err));
   });
+}
+function failPending(c, err) {
+  const aborts = [];
+  if (c.cindyAbort) aborts.push(c.cindyAbort);
+  c.cindyAbort = null;
+  if (c.cindyPending) {
+    aborts.push(...c.cindyPending);
+    c.cindyPending.clear();
+  }
+  for (const abort of aborts) {
+    let e = err;
+    if (!e) {
+      e = new Error("\u8FDE\u63A5\u5DF2\u65AD\u5F00");
+      e.code = "CINDY_CONN_CLOSED";
+    }
+    if (typeof e === "object") e.fatal = true;
+    abort(e);
+  }
+}
+function trackPending(c, reject) {
+  let settled = false;
+  const abort = (err) => {
+    if (!settled) {
+      settled = true;
+      reject(err);
+    }
+  };
+  if (!c.cindyPending) c.cindyPending = /* @__PURE__ */ new Set();
+  c.cindyPending.add(abort);
+  return (fn) => {
+    c.cindyPending.delete(abort);
+    if (!settled) {
+      settled = true;
+      fn();
+    }
+  };
 }
 function runSimple(c, sql, values, timeout) {
   return new Promise((resolve, reject) => {
-    c.query({ sql, values, timeout: timeout || READ_TIMEOUT_MS, rowsAsArray: false }, (err, rows) => err ? reject(err) : resolve(rows));
+    const settle = trackPending(c, reject);
+    c.query({ sql, values, timeout: timeout || READ_TIMEOUT_MS, rowsAsArray: false }, (err, rows) => settle(() => err ? reject(err) : resolve(rows)));
   });
 }
 function closeQuietly(c) {
@@ -26629,6 +26669,23 @@ function closeQuietly(c) {
     c.destroy();
   } catch {
   }
+}
+function closeHard(c, err) {
+  if (!c) return;
+  try {
+    c.destroy();
+  } catch {
+  }
+  try {
+    if (c.stream && !c.stream.destroyed) c.stream.destroy();
+  } catch {
+  }
+  failPending(c, err);
+}
+function isConnError(err) {
+  if (!err) return false;
+  if (err.fatal) return true;
+  return /^(PROTOCOL_|ECONNRESET$|ETIMEDOUT$|EPIPE$|CINDY_CONN_CLOSED$|CINDY_STALLED$)/.test(String(err.code || ""));
 }
 var ECB_MODES = { "aes-128-ecb": 16, "aes-192-ecb": 24, "aes-256-ecb": 32 };
 var STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -26849,6 +26906,51 @@ function stripComments(sql) {
         j++;
       }
       out += " " + quote + quote + " ";
+      i = j + 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      i = end === -1 ? sql.length : end + 2;
+      out += " ";
+      continue;
+    }
+    const third = sql.charCodeAt(i + 2);
+    if (ch === "-" && next === "-" && (Number.isNaN(third) || third <= 32) || ch === "#") {
+      const end = sql.indexOf("\n", i);
+      i = end === -1 ? sql.length : end + 1;
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+function stripCommentsKeepQuoted(sql) {
+  let out = "";
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === "\\" && quote !== "`") {
+          j += 2;
+          continue;
+        }
+        if (sql[j] === quote) {
+          if (sql[j + 1] === quote) {
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        j++;
+      }
+      out += sql.slice(i, j + 1);
       i = j + 1;
       continue;
     }
@@ -27633,7 +27735,7 @@ function parquetPandasType(kind, field, encrypted) {
   return pandasType(field, encrypted);
 }
 function safeFileName(name) {
-  let base = String(name || "").trim().replace(/\.(csv|parquet)$/i, "");
+  let base = String(name || "").trim().replace(/\.(csv\.gz|csv|parquet|gz)$/i, "");
   base = base.replace(/[^\p{L}\p{N}_.-]+/gu, "_").replace(/^[._-]+/, "").slice(0, 80);
   if (!base) {
     const d = /* @__PURE__ */ new Date();
@@ -27649,7 +27751,7 @@ function claimTemp(dir, base, ext) {
     if (fs2.existsSync(full)) continue;
     try {
       const fd = fs2.openSync(full + ".part", "wx", 384);
-      return { name, full, tmp: full + ".part", fd };
+      return { name, full, tmp: full + ".part", fd, ext };
     } catch (err) {
       if (err.code === "EEXIST") continue;
       throw err;
@@ -27683,7 +27785,7 @@ function finalizeTemp(dir, base, claimed) {
         return { name, full };
       } catch (err) {
         if (err.code !== "EEXIST") throw err;
-        name = `${base}-${Date.now()}-${i}${path.extname(claimed.name)}`;
+        name = `${base}-${Date.now()}-${i}${claimed.ext ? "." + claimed.ext : path.extname(claimed.name)}`;
         full = path.join(dir, name);
       }
     }
@@ -27699,7 +27801,7 @@ function cleanStaleParts(dir) {
   try {
     const cutoff = Date.now() - 60 * 60 * 1e3;
     for (const f of fs2.readdirSync(dir)) {
-      if (!f.endsWith(".csv.part") && !f.endsWith(".parquet.part")) continue;
+      if (!f.endsWith(".csv.part") && !f.endsWith(".parquet.part") && !f.endsWith(".gz.part") && !f.endsWith(".chunk.part")) continue;
       const full = path.join(dir, f);
       if (activeTempPaths.has(full)) continue;
       const st = fs2.lstatSync(full);
@@ -27842,6 +27944,244 @@ function jobSummary(job) {
     error: job.error ? job.error.message : void 0
   };
 }
+var MAX_EXPORT_PARALLEL = 8;
+var DEFAULT_SPLIT_PARALLEL = 4;
+var SPLIT_START_WIDTH = 20000n;
+var SPLIT_MAX_WIDTH = 1n << 50n;
+var SPLIT_MIN_ROWS = 2e3;
+var SPLIT_MAX_ROWS = 2e4;
+var SPLIT_STRAGGLER_MS = 3e3;
+var SPLIT_BATCH_ROWS = 1e3;
+var SPLIT_BATCH_BYTES = 4 * 1024 * 1024;
+var SPLIT_CHUNK_BYTES = 64 * 1024 * 1024;
+var SPLIT_STALL_MS = 5 * 60 * 1e3;
+var SPLIT_MEM_BYTES = 8 * 1024 * 1024;
+var DEFAULT_EXPORT_COMPRESS = true;
+var AUTO_PARALLEL_MIN_ROWS = 1e4;
+var PRI_KEY_FLAG = 2;
+function writeFull(fd, buf) {
+  let off = 0;
+  while (off < buf.length) off += fs2.writeSync(fd, buf, off, buf.length - off);
+}
+function readFull(fd, buf, position) {
+  let off = 0;
+  while (off < buf.length) {
+    const n = fs2.readSync(fd, buf, off, buf.length - off, position + off);
+    if (n === 0) break;
+    off += n;
+  }
+  return off;
+}
+var SpillBuffer = class {
+  constructor(file) {
+    this.file = file;
+    this.mem = [];
+    this.memBytes = 0;
+    this.fd = null;
+    this.size = 0;
+    this.rows = 0;
+    this.disposed = false;
+  }
+  add(rows) {
+    if (this.disposed || !rows.length) return;
+    const buf = v8.serialize(rows);
+    this.rows += rows.length;
+    if (this.fd === null && this.memBytes + buf.length > SPLIT_MEM_BYTES) {
+      this.fd = fs2.openSync(this.file, "wx+", 384);
+      activeTempPaths.add(this.file);
+      for (const b of this.mem) this.writeFrame(b);
+      this.mem = [];
+      this.memBytes = 0;
+    }
+    if (this.fd !== null) this.writeFrame(buf);
+    else {
+      this.mem.push(buf);
+      this.memBytes += buf.length;
+    }
+  }
+  get bytes() {
+    return this.memBytes + this.size;
+  }
+  writeFrame(buf) {
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(buf.length, 0);
+    writeFull(this.fd, head);
+    writeFull(this.fd, buf);
+    this.size += 4 + buf.length;
+  }
+  *read() {
+    if (this.fd === null) {
+      for (const b of this.mem) {
+        if (this.disposed) return;
+        yield v8.deserialize(b);
+      }
+      return;
+    }
+    const head = Buffer.alloc(4);
+    let pos = 0;
+    while (!this.disposed && pos < this.size) {
+      if (readFull(this.fd, head, pos) < 4) return;
+      const len = head.readUInt32BE(0);
+      pos += 4;
+      const data = Buffer.allocUnsafe(len);
+      if (readFull(this.fd, data, pos) < len) return;
+      pos += len;
+      yield v8.deserialize(data);
+    }
+  }
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.mem = [];
+    if (this.fd !== null) {
+      try {
+        fs2.closeSync(this.fd);
+      } catch {
+      }
+      try {
+        fs2.unlinkSync(this.file);
+      } catch {
+      }
+      activeTempPaths.delete(this.file);
+    }
+  }
+};
+function fixBuffers(row) {
+  for (let i = 0; i < row.length; i++) {
+    const v = row[i];
+    if (v && typeof v === "object" && v instanceof Uint8Array && !Buffer.isBuffer(v)) {
+      row[i] = Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+    }
+  }
+}
+function queryFields(c, sql, values) {
+  return new Promise((resolve, reject) => {
+    const settle = trackPending(c, reject);
+    c.query({ sql, values, timeout: READ_TIMEOUT_MS, rowsAsArray: true }, (err, _rows, fields) => settle(() => err ? reject(err) : resolve(Array.isArray(fields) ? fields : [])));
+  });
+}
+function ordersBySplitColumn(sql, f) {
+  const m = /\border\s+by\s+(?:`?([\w$]+)`?\.)?`?([\w$]+)`?(?:\s+asc)?\s*;?\s*$/i.exec(stripCommentsKeepQuoted(sql).trim());
+  if (!m || m[2].toLowerCase() !== String(f.name).toLowerCase()) return false;
+  return !m[1] || m[1].toLowerCase() === String(f.table || "").toLowerCase();
+}
+function isTraditionalPlan(plan) {
+  return Array.isArray(plan) && plan.length > 0 && plan.every((r) => r && "select_type" in r && "type" in r && "rows" in r);
+}
+async function autoSplit(c, sql, bound, checkSize) {
+  const inner = stripCommentsKeepQuoted(sql).trim().replace(/;\s*$/, "").trim();
+  if (!/^select\b/i.test(inner)) return { reason: "\u53EA\u6709\u4EE5 SELECT \u5F00\u5934\u7684\u67E5\u8BE2\u80FD\u5206\u6BB5", small: true };
+  if (/\b(group\s+by|distinct|union|limit|over)\b/i.test(stripComments(sql))) {
+    return { reason: "\u67E5\u8BE2\u5E26 GROUP BY\u3001DISTINCT\u3001UNION\u3001LIMIT \u6216\u7A97\u53E3\u51FD\u6570\uFF0C\u4E0D\u80FD\u5206\u6BB5", small: true };
+  }
+  let est = null;
+  if (checkSize) {
+    const plan = await runSimple(c, `EXPLAIN ${inner}`, bound);
+    if (!isTraditionalPlan(plan)) return { reason: "\u8BFB\u4E0D\u61C2\u8FD9\u4E2A\u6570\u636E\u5E93\u7684\u6267\u884C\u8BA1\u5212\u683C\u5F0F" };
+    const first = plan[0] || {};
+    const filtered = first.filtered === void 0 || first.filtered === null ? 100 : Number(first.filtered);
+    est = Math.round((Number(first.rows) || 0) * filtered / 100);
+    if (est < AUTO_PARALLEL_MIN_ROWS) return { reason: `\u9884\u8BA1\u7EA6 ${est} \u884C`, small: true };
+  }
+  const fields = await queryFields(c, `(${inner}) LIMIT 0`, bound);
+  const lowerNames = fields.map((x) => String(x.name).toLowerCase());
+  if (new Set(lowerNames).size !== lowerNames.length) {
+    return { reason: "\u7ED3\u679C\u91CC\u6709\u91CD\u540D\u5217\uFF08\u7ED9\u91CD\u540D\u7684\u5217\u8D77\u522B\u540D\uFF0C\u4F8B\u5982 rs.id AS rs_id\uFF0C\u5C31\u80FD\u81EA\u52A8\u5E76\u884C\uFF09" };
+  }
+  const cands = fields.filter((f) => f.flags & PRI_KEY_FLAG && INT_TYPES.has(f.columnType) && f.columnType !== T.YEAR);
+  if (!cands.length) return { reason: "\u67E5\u8BE2\u7ED3\u679C\u91CC\u6CA1\u6709\u6574\u6570\u4E3B\u952E\u5217\uFF08\u628A\u4E3B\u952E id \u52A0\u8FDB SELECT \u5C31\u80FD\u81EA\u52A8\u5E76\u884C\uFF09" };
+  const pick = cands.find((f) => String(f.name).toLowerCase() === "id") || cands[0];
+  if (/\border\s+by\b/i.test(stripComments(sql))) {
+    if (!ordersBySplitColumn(sql, pick)) {
+      return { reason: `SQL \u6309\u5176\u5B83\u5217\u6392\u5E8F\uFF08\u53EA\u6709\u4E0D\u6392\u5E8F\u6216 ORDER BY ${pick.name} \u65F6\u624D\u80FD\u5E76\u884C\uFF0C\u6392\u5E8F\u53EF\u4EE5\u5BFC\u51FA\u540E\u5728 pandas \u91CC\u505A\uFF09` };
+    }
+  }
+  return { column: pick.name, est };
+}
+async function planSplit(c, sql, bound, splitBy, timeoutMs) {
+  const inner = stripCommentsKeepQuoted(sql).trim().replace(/;\s*$/, "").trim();
+  if (!/^select\b/i.test(inner)) {
+    return { fallback: "\u53EA\u6709\u4EE5 SELECT \u5F00\u5934\u7684\u67E5\u8BE2\u80FD\u5206\u6BB5\uFF08WITH\u3001SHOW \u7B49\u4E0D\u652F\u6301\uFF09" };
+  }
+  const fields = await queryFields(c, `(${inner}) LIMIT 0`, bound);
+  let idx = fields.findIndex((f2) => f2.name === splitBy);
+  if (idx < 0) {
+    const lower = splitBy.toLowerCase();
+    const hits = [];
+    fields.forEach((f2, i) => {
+      if (String(f2.name).toLowerCase() === lower) hits.push(i);
+    });
+    if (hits.length === 1) idx = hits[0];
+  }
+  if (idx < 0) {
+    throw new UserError(`split_by \u6307\u5B9A\u7684\u5217\u300C${splitBy}\u300D\u4E0D\u5728\u67E5\u8BE2\u7ED3\u679C\u91CC\uFF08\u8981\u5206\u6BB5\u9700\u628A\u5B83\u52A0\u8FDB SELECT\uFF0C\u901A\u5E38\u7528\u4E3B\u952E id\uFF09`, "SPLIT_INVALID");
+  }
+  const f = fields[idx];
+  if (!INT_TYPES.has(f.columnType) || f.columnType === T.YEAR) {
+    throw new UserError(`split_by \u5217\u300C${f.name}\u300D\u4E0D\u662F\u6574\u6570\u7C7B\u578B\uFF08\u5206\u6BB5\u53EA\u80FD\u7528\u6574\u6570\u5217\uFF0C\u6700\u597D\u662F\u81EA\u589E\u4E3B\u952E id\uFF09`, "SPLIT_INVALID");
+  }
+  const names = fields.map((x) => String(x.name).toLowerCase());
+  if (new Set(names).size !== names.length) {
+    return { fallback: "\u7ED3\u679C\u91CC\u6709\u91CD\u540D\u5217" };
+  }
+  const col = "_cindy_t.`" + String(f.name).replace(/`/g, "``") + "`";
+  const wrapped = `SELECT * FROM (${inner}) AS _cindy_t`;
+  const plan = await runSimple(c, `EXPLAIN ${wrapped} WHERE ${col} >= 0 AND ${col} < 1`, bound);
+  if (!isTraditionalPlan(plan)) {
+    return { fallback: "\u8BFB\u4E0D\u61C2\u8FD9\u4E2A\u6570\u636E\u5E93\u7684\u6267\u884C\u8BA1\u5212\u683C\u5F0F\uFF0C\u6CA1\u6CD5\u786E\u8BA4\u80FD\u5B89\u5168\u5206\u6BB5" };
+  }
+  if (plan.some((r) => /DERIVED|UNION|MATERIALIZED/i.test(String(r.select_type || "")))) {
+    return { fallback: "\u8FD9\u6761\u67E5\u8BE2\u5E26 GROUP BY\u3001DISTINCT\u3001LIMIT\u3001UNION\u3001\u7A97\u53E3\u51FD\u6570\u6216\u5B50\u67E5\u8BE2\u8868\uFF0C\u6CA1\u6CD5\u6309\u5217\u62C6\u5F00" };
+  }
+  const first = plan[0] || {};
+  if (/^(ALL|index)$/i.test(String(first.type || ""))) {
+    return { fallback: `\u6309\u300C${f.name}\u300D\u5206\u6BB5\u65F6\u6BCF\u4E00\u6BB5\u90FD\u8981\u626B\u5168\u8868\uFF08\u8FD9\u4E00\u5217\u53EF\u80FD\u6CA1\u6709\u7D22\u5F15\uFF09` };
+  }
+  const [mm] = await runSimple(c, `SELECT MIN(${col}) AS lo, MAX(${col}) AS hi FROM (${inner}) AS _cindy_t`, bound, timeoutMs);
+  if (!mm || mm.lo === null || mm.lo === void 0) {
+    return { fallback: "\u67E5\u8BE2\u7ED3\u679C\u4E3A\u7A7A\uFF0C\u6216\u5206\u6BB5\u5217\u5168\u662F\u7A7A\u503C" };
+  }
+  return {
+    fields,
+    wrapped,
+    col,
+    lo: BigInt(String(mm.lo)),
+    hi: BigInt(String(mm.hi)),
+    field: f
+  };
+}
+function createCsvOut(claimed, gzip) {
+  const file = fs2.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: "utf8" });
+  if (!gzip) return file;
+  const gz = zlib.createGzip({ level: 6 });
+  gz.on("error", (err) => file.destroy(err));
+  gz.pipe(file);
+  return {
+    write: (s) => gz.write(s),
+    once: (ev, fn) => gz.once(ev, fn),
+    removeListener: (ev, fn) => gz.removeListener(ev, fn),
+    on: (ev, fn) => {
+      gz.on(ev, fn);
+      file.on(ev, fn);
+    },
+    end: (cb) => {
+      let called = false;
+      const done = (err) => {
+        if (!called) {
+          called = true;
+          cb(err);
+        }
+      };
+      file.once("finish", () => done());
+      file.once("error", done);
+      gz.end();
+    },
+    destroy: () => {
+      gz.destroy();
+      file.destroy();
+    }
+  };
+}
 function startBackgroundExport(job, ctx) {
   const {
     c,
@@ -27858,6 +28198,8 @@ function startBackgroundExport(job, ctx) {
     claimed,
     timeoutMs
   } = ctx;
+  const extraConns = ctx.extraConns || [];
+  const gzip = !!ctx.gzip;
   activeTempPaths.add(claimed.tmp);
   let fields = [];
   let encSet = /* @__PURE__ */ new Set();
@@ -27873,8 +28215,17 @@ function startBackgroundExport(job, ctx) {
       fs2.closeSync(claimed.fd);
     }
   };
-  const out = parquet ? null : fs2.createWriteStream(claimed.tmp, { fd: claimed.fd, encoding: "utf8" });
+  const out = parquet ? null : createCsvOut(claimed, gzip);
   let abortQuery = null;
+  const notesExtra = Array.isArray(ctx.notes) ? ctx.notes.slice() : [];
+  let parallelInfo = null;
+  const closeExtras = () => {
+    for (const x of extraConns) closeHard(x);
+  };
+  const closeAll = () => {
+    closeHard(c);
+    closeExtras();
+  };
   job.abort = () => {
     if (job.settled) return;
     job.cancelRequested = true;
@@ -27883,18 +28234,470 @@ function startBackgroundExport(job, ctx) {
   const ticker = setInterval(() => {
     for (const cid of job.progressCallIds) sendProgress(cid, job.rows);
   }, PROGRESS_EVERY_MS);
+  const onFields = (f) => {
+    fields = Array.isArray(f) ? f : [];
+    encSet = new Set(fields.map((x, i) => ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1).filter((i) => i >= 0));
+    if (encSet.size && !crypt.cipher && mode !== "cipher") {
+      throw new UserError('\u7ED3\u679C\u91CC\u6709\u52A0\u5BC6\u5B57\u6BB5\uFF0C\u4F46\u8FD8\u6CA1\u6709\u4FDD\u5B58\u5B57\u6BB5\u89E3\u5BC6\u5BC6\u94A5\u3002\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u4FDD\u5B58\uFF0C\u6216\u7528 encrypted_fields:"cipher" \u4FDD\u6301\u5BC6\u6587\u5BFC\u51FA\u3002', "NOT_CONFIGURED");
+    }
+    dateSet = new Set(fields.map((x, i) => DATETIME_TYPES.has(x.columnType) ? i : -1).filter((i) => i >= 0));
+    const names = dedupeNames(fields.map((x) => x.name));
+    if (parquet) {
+      kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
+      sink = createParquetSink(claimed.fd, names, kinds);
+      return;
+    }
+    out.write(names.map((n) => csvField(n, excelSafe)).join(",") + "\n");
+  };
+  const onRow = (row) => {
+    if (job.rows >= EXPORT_MAX_ROWS) return "cap";
+    for (const i of encSet) {
+      if (mode === "cipher" || row[i] === null || row[i] === void 0) continue;
+      const d = crypt.cipher.decrypt(row[i]);
+      if (!d.ok) {
+        row[i] = "[\u89E3\u5BC6\u5931\u8D25]";
+        failures++;
+        continue;
+      }
+      row[i] = mode === "masked" && d.value ? maskSample(d.value) : d.value;
+    }
+    for (const i of dateSet) {
+      if (typeof row[i] === "string" && row[i].startsWith("0000-00-00")) row[i] = null;
+    }
+    job.rows++;
+    if (parquet) return sink.push(row) ? "yield" : null;
+    return out.write(row.map((v) => csvField(v, excelSafe)).join(",") + "\n") ? null : "drain";
+  };
+  const runParallel = async (split, isStopped) => {
+    const conns = [c, ...extraConns];
+    const { wrapped, col, lo, hi } = split;
+    const windowSize = conns.length * 2 + 2;
+    const chunks = /* @__PURE__ */ new Map();
+    let cursor = lo;
+    const perConn = (hi - lo + 1n) / BigInt(conns.length * 4);
+    let width = perConn < 1n ? 1n : perConn < SPLIT_START_WIDTH ? perConn : SPLIT_START_WIDTH;
+    let nextSeq = 0;
+    let writeSeq = 0;
+    let nullPending = true;
+    let workersLeft = conns.length;
+    let firstError = null;
+    let halted = false;
+    let writerWake = null;
+    let advanceWaiters = [];
+    const wakeWriter = () => {
+      const f = writerWake;
+      writerWake = null;
+      if (f) f();
+    };
+    const wakeWorkers = () => {
+      const list = advanceWaiters;
+      advanceWaiters = [];
+      for (const f of list) f();
+    };
+    const stopped = () => halted || firstError !== null || isStopped();
+    const take = () => {
+      if (nextSeq - writeSeq >= windowSize) return "wait";
+      if (nullPending) {
+        nullPending = false;
+        return { seq: nextSeq++, where: `${col} IS NULL` };
+      }
+      if (cursor <= hi) {
+        const cap = (hi - cursor + 1n) / BigInt(conns.length * 2);
+        const w = cap >= 1n && width > cap ? cap : width;
+        const a = cursor;
+        const b = cursor + w;
+        cursor = b;
+        return { seq: nextSeq++, where: `${col} >= ${a} AND ${col} < ${b} ORDER BY ${col}` };
+      }
+      return null;
+    };
+    const fetchChunk = (cx, where, buf, discard) => new Promise((resolve, reject) => {
+      let batch = [];
+      let batchBytes = 0;
+      let failed = false;
+      let watchdog = null;
+      const settle = () => {
+        failed = true;
+        clearInterval(watchdog);
+        cx.cindyAbort = null;
+      };
+      cx.cindyAbort = (err) => {
+        if (!failed) {
+          settle();
+          reject(err);
+        }
+      };
+      if (cx._fatalError || cx._closing || cx.stream && cx.stream.destroyed) {
+        const err = new Error("\u8FDE\u63A5\u5DF2\u65AD\u5F00");
+        err.code = "CINDY_CONN_CLOSED";
+        err.fatal = true;
+        cx.cindyAbort(err);
+        return;
+      }
+      let lastBytes = cx.stream ? cx.stream.bytesRead : 0;
+      let lastActive = Date.now();
+      watchdog = setInterval(() => {
+        const now = cx.stream ? cx.stream.bytesRead : 0;
+        if (now !== lastBytes) {
+          lastBytes = now;
+          lastActive = Date.now();
+          return;
+        }
+        if (Date.now() - lastActive < SPLIT_STALL_MS) return;
+        const err = new Error(`\u8FDE\u63A5 ${Math.round(SPLIT_STALL_MS / 6e4)} \u5206\u949F\u6CA1\u6709\u6536\u5230\u6570\u636E\uFF0C\u5DF2\u65AD\u5F00`);
+        err.code = "CINDY_STALLED";
+        closeHard(cx, err);
+      }, 1e4);
+      const q = cx.query({ sql: `${wrapped} WHERE ${where}`, values: bound, timeout: timeoutMs, rowsAsArray: true });
+      q.on("result", (row) => {
+        if (failed || !Array.isArray(row)) return;
+        if (discard && discard()) {
+          batch = [];
+          batchBytes = 0;
+          return;
+        }
+        batch.push(row);
+        for (const v of row) batchBytes += v === null || v === void 0 ? 1 : typeof v === "string" || Buffer.isBuffer(v) ? v.length : 8;
+        if (batch.length >= SPLIT_BATCH_ROWS || batchBytes >= SPLIT_BATCH_BYTES) {
+          try {
+            buf.add(batch);
+          } catch (err) {
+            settle();
+            closeHard(cx);
+            reject(err);
+            return;
+          }
+          batch = [];
+          batchBytes = 0;
+        }
+      });
+      q.on("error", (err) => {
+        if (!failed) {
+          settle();
+          reject(err);
+        }
+      });
+      q.on("end", () => {
+        if (failed) return;
+        settle();
+        try {
+          if (!(discard && discard())) buf.add(batch);
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    let avgChunkMs = 0;
+    let retired = 0;
+    let duplicates = 0;
+    const finishChunk = (chunk, ms) => {
+      chunk.done = true;
+      avgChunkMs = avgChunkMs ? avgChunkMs * 0.8 + ms * 0.2 : ms;
+      const n = chunk.buf.rows;
+      const bytes = chunk.buf.bytes;
+      if ((n > SPLIT_MAX_ROWS || bytes > SPLIT_CHUNK_BYTES) && width > 1n) width /= 2n;
+      else if (n < SPLIT_MIN_ROWS && bytes < SPLIT_CHUNK_BYTES / 4 && width < SPLIT_MAX_WIDTH) width *= 2n;
+      wakeWriter();
+    };
+    const MAX_RUNNERS = 3;
+    const straggler = (cx) => {
+      const multi = conns.filter((x) => !x.retired && !x.exited).length > 1;
+      const limit = Math.max(SPLIT_STRAGGLER_MS, avgChunkMs * 3);
+      const now = Date.now();
+      let best = null;
+      for (const ch of chunks.values()) {
+        if (ch.done || ch.runners.has(cx)) continue;
+        if (ch.runners.size > 0) {
+          if (!multi || ch.runners.size >= MAX_RUNNERS) continue;
+          let latest = 0;
+          for (const st of ch.runners.values()) if (st > latest) latest = st;
+          if (now - latest < limit) continue;
+        }
+        if (!best || ch.seq < best.seq) best = ch;
+      }
+      return best;
+    };
+    const retire = (x) => {
+      if (x.retired) return;
+      x.retired = true;
+      retired++;
+      closeHard(x);
+    };
+    const stopRunner = (killer, r, chunk) => {
+      if (r.retired || r.exited || r === killer) return;
+      if (r.cindyServerId) {
+        r.killedAt = Date.now();
+        killer.query({ sql: `KILL QUERY ${r.cindyServerId}` }, () => {
+        });
+        setTimeout(() => {
+          if (!halted && chunk.runners.has(r)) retire(r);
+        }, 5e3);
+      } else {
+        retire(r);
+      }
+    };
+    const ER_QUERY_INTERRUPTED = 1317;
+    const wasKilled = (cx, err) => err && err.errno === ER_QUERY_INTERRUPTED && cx.killedAt && Date.now() - cx.killedAt < 12e4;
+    const win = (chunk, cx, buf) => {
+      const myStart = chunk.runners.get(cx);
+      chunk.runners.delete(cx);
+      chunk.buf = buf;
+      finishChunk(chunk, Date.now() - myStart);
+      for (const [r, st] of chunk.runners) {
+        if (st <= myStart) retire(r);
+        else stopRunner(cx, r, chunk);
+      }
+    };
+    let bufSeq = 0;
+    const runChunk = async (cx, chunk) => {
+      chunk.runners.set(cx, Date.now());
+      let buf = null;
+      try {
+        for (let attempt = 0; ; attempt++) {
+          buf = new SpillBuffer(`${claimed.full}.${chunk.seq}-${bufSeq++}.chunk.part`);
+          try {
+            await fetchChunk(cx, chunk.where, buf, () => chunk.done);
+          } catch (err) {
+            buf.dispose();
+            buf = null;
+            if (halted) return;
+            if (cx.retired) throw err;
+            if (chunk.done) {
+              if (wasKilled(cx, err)) return;
+              if (conns.some((x) => x !== cx && !x.retired && !x.exited)) {
+                retire(cx);
+                return;
+              }
+              throw err;
+            }
+            if (attempt < 3 && wasKilled(cx, err)) continue;
+            throw err;
+          }
+          if (chunk.done) return;
+          win(chunk, cx, buf);
+          buf = null;
+          return;
+        }
+      } finally {
+        if (buf) buf.dispose();
+        chunk.runners.delete(cx);
+      }
+    };
+    const idleWait = () => new Promise((r) => {
+      const done = () => {
+        clearTimeout(timer);
+        r();
+      };
+      const timer = setTimeout(done, 500);
+      advanceWaiters.push(done);
+    });
+    const worker = async (cx) => {
+      try {
+        for (; ; ) {
+          if (stopped() || cx.retired) return;
+          const t = take();
+          if (t === "wait" || t === null) {
+            const victim = straggler(cx);
+            if (victim) {
+              duplicates++;
+              await runChunk(cx, victim);
+              continue;
+            }
+            if (t === null && Array.from(chunks.values()).every((ch) => ch.done)) return;
+            await idleWait();
+            continue;
+          }
+          const chunk = { seq: t.seq, where: t.where, buf: null, done: false, runners: /* @__PURE__ */ new Map() };
+          chunks.set(t.seq, chunk);
+          await runChunk(cx, chunk);
+        }
+      } catch (err) {
+        if (cx.retired || halted) return;
+        if (firstError === null && !stopped() && isConnError(err) && conns.some((x) => x !== cx && !x.retired && !x.exited)) {
+          retire(cx);
+          wakeWorkers();
+          return;
+        }
+        if (firstError === null) firstError = err;
+        for (const x of conns) closeHard(x);
+        wakeWorkers();
+      } finally {
+        cx.exited = true;
+        workersLeft--;
+        wakeWriter();
+        wakeWorkers();
+      }
+    };
+    const workerDone = Promise.all(conns.map((x) => worker(x)));
+    let sinceYield = 0;
+    let hitCap = false;
+    try {
+      outer:
+        for (; ; ) {
+          if (firstError) throw firstError;
+          if (isStopped()) return { capped: false };
+          const chunk = chunks.get(writeSeq);
+          if (!chunk || !chunk.done) {
+            if (!chunk && workersLeft === 0) {
+              if (cursor <= hi || nullPending) throw new Error("\u5206\u6BB5\u5BFC\u51FA\u610F\u5916\u4E2D\u65AD\uFF1A\u8FD8\u6709\u6570\u636E\u6CA1\u62C9\u53D6");
+              break;
+            }
+            if (!chunk && cursor > hi && !nullPending && chunks.size === 0) break;
+            if (workersLeft === 0) throw new Error("\u5206\u6BB5\u5BFC\u51FA\u610F\u5916\u4E2D\u65AD\uFF1A\u6240\u6709\u8FDE\u63A5\u90FD\u5DF2\u65AD\u5F00");
+            await new Promise((r) => {
+              writerWake = r;
+            });
+            continue;
+          }
+          for (const rows of chunk.buf.read()) {
+            for (const row of rows) {
+              if (isStopped() || firstError) continue outer;
+              if (!Array.isArray(row) || row.length !== fields.length) continue;
+              fixBuffers(row);
+              const r = onRow(row);
+              if (r === "cap") {
+                hitCap = true;
+                break outer;
+              }
+              if (r === "drain") {
+                await new Promise((res) => {
+                  const done = () => {
+                    clearTimeout(timer);
+                    out.removeListener("drain", done);
+                    res();
+                  };
+                  const timer = setTimeout(done, 1e3);
+                  out.once("drain", done);
+                });
+                sinceYield = 0;
+              } else if (r === "yield" || ++sinceYield >= 5e3) {
+                sinceYield = 0;
+                await new Promise((res) => setImmediate(res));
+              }
+            }
+          }
+          chunk.buf.dispose();
+          chunks.delete(writeSeq);
+          writeSeq++;
+          wakeWorkers();
+        }
+      if (hitCap) {
+        halted = true;
+        for (const x of conns) closeHard(x);
+        wakeWorkers();
+      } else if (workersLeft > 0) {
+        halted = true;
+        for (const x of conns) if (x.cindyAbort) closeHard(x);
+        wakeWorkers();
+      }
+      await workerDone;
+      if (firstError && !hitCap) throw firstError;
+      parallelInfo = {
+        splitBy: ctx.splitBy,
+        auto: ctx.autoChosen || void 0,
+        connections: conns.length,
+        chunks: writeSeq,
+        slowConnectionsDropped: retired || void 0,
+        rerunChunks: duplicates || void 0
+      };
+      return { capped: hitCap };
+    } finally {
+      for (const ch of chunks.values()) if (ch.buf) ch.buf.dispose();
+      chunks.clear();
+    }
+  };
   (async () => {
     let hardTimer = null;
+    const prepStarted = Date.now();
     try {
-      try {
-        await runSimple(c, `SET SESSION max_execution_time = ${timeoutMs}`);
-      } catch {
+      abortQuery = () => {
+        const killer = extraConns.find((x) => !x.retired);
+        if (!killer || !c.cindyServerId) {
+          closeAll();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (!done) {
+            done = true;
+            closeAll();
+          }
+        };
+        try {
+          killer.query({ sql: `KILL QUERY ${c.cindyServerId}` }, finish);
+        } catch {
+          finish();
+        }
+        setTimeout(finish, 2e3);
+      };
+      const all = [c, ...extraConns];
+      for (const x of all) {
+        try {
+          await runSimple(x, `SET SESSION max_execution_time = ${timeoutMs}`);
+        } catch {
+        }
+        try {
+          await runSimple(x, "SET SESSION net_write_timeout = 600");
+        } catch {
+        }
+        if (extraConns.length) {
+          try {
+            const [r] = await runSimple(x, "SELECT CONNECTION_ID() AS id, @@server_uuid AS su");
+            if (r && Number(r.id) === x.threadId && r.su) {
+              x.cindyServerId = Number(r.id);
+              x.cindyServerUuid = String(r.su);
+            }
+          } catch {
+          }
+          try {
+            await runSimple(x, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+          } catch {
+          }
+        }
       }
-      try {
-        await runSimple(c, "SET SESSION net_write_timeout = 600");
-      } catch {
+      if (extraConns.length) {
+        const uuids = new Set(all.map((x) => x.cindyServerUuid || ""));
+        if (uuids.size !== 1 || uuids.has("")) for (const x of all) x.cindyServerId = void 0;
       }
-      await runSimple(c, "START TRANSACTION READ ONLY");
+      let splitBy = ctx.splitBy;
+      if (extraConns.length) {
+        const started = await Promise.allSettled(all.map((x) => runSimple(x, "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")));
+        const bad = started.find((r) => r.status === "rejected");
+        if (bad) {
+          if (job.cancelRequested) throw bad.reason;
+          notesExtra.push(`\u6CA1\u6709\u5206\u6BB5\u5E76\u884C\uFF1A\u6570\u636E\u5E93\u4E0D\u652F\u6301\u4E00\u81F4\u6027\u5FEB\u7167\uFF08${String(bad.reason && (bad.reason.sqlMessage || bad.reason.message) || bad.reason).slice(0, 120)}\uFF09\uFF0C\u5DF2\u6539\u7528\u5355\u4E2A\u8FDE\u63A5\u5BFC\u51FA\u3002`);
+          splitBy = "";
+          closeExtras();
+          extraConns.length = 0;
+          try {
+            await runSimple(c, "ROLLBACK");
+          } catch {
+          }
+          await runSimple(c, "START TRANSACTION READ ONLY");
+        }
+      } else {
+        await runSimple(c, "START TRANSACTION READ ONLY");
+      }
+      let split = null;
+      if (splitBy) {
+        try {
+          split = await planSplit(c, sql, bound, splitBy, timeoutMs);
+        } catch (err) {
+          if (job.cancelRequested) throw err;
+          split = {
+            fallback: err instanceof UserError ? err.message : `\u5206\u6BB5\u51C6\u5907\u5931\u8D25\uFF08${String(err && (err.sqlMessage || err.message) || err).slice(0, 200)}\uFF09`
+          };
+        }
+        if (split.fallback) {
+          notesExtra.push(`\u6CA1\u6709\u5206\u6BB5\u5E76\u884C\uFF1A${split.fallback}\uFF0C\u5DF2\u6539\u7528\u5355\u4E2A\u8FDE\u63A5\u5BFC\u51FA\u3002`);
+          split = null;
+          closeExtras();
+        } else if (/\border\s+by\b/i.test(stripComments(sql)) && !ordersBySplitColumn(sql, split.field)) {
+          notesExtra.push(`\u5206\u6BB5\u5BFC\u51FA\u65F6\u6574\u4E2A\u6587\u4EF6\u6309\u300C${split.field.name}\u300D\u5347\u5E8F\u6392\u5217\uFF0CSQL \u91CC\u7684 ORDER BY \u6CA1\u6709\u751F\u6548\u3002`);
+        }
+      }
+      abortQuery = null;
       if (job.cancelRequested) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
       if (excelSafe) out.write("\uFEFF");
       await new Promise((resolve, reject) => {
@@ -27903,7 +28706,7 @@ function startBackgroundExport(job, ctx) {
           if (finished) return;
           finished = true;
           clearTimeout(hardTimer);
-          closeQuietly(c);
+          closeAll();
           reject(err);
         };
         const end = parquet ? () => {
@@ -27931,66 +28734,54 @@ function startBackgroundExport(job, ctx) {
             `\u5BFC\u51FA\u5DF2\u8D85\u8FC7 ${job.timeoutMinutes} \u5206\u949F\u4E0A\u9650\uFF0C\u5DF2\u505C\u6B62\u3002\u53EF\u4EE5\u6309\u65F6\u95F4\u6216\u4E3B\u952E ID \u5206\u6BB5\u5BFC\u51FA\uFF0C\u6216\u5728 mysql_export \u4E2D\u8C03\u5927 timeout_minutes\uFF08\u6700\u9AD8 ${MAX_EXPORT_TIMEOUT_MINUTES} \u5206\u949F\uFF09\u3002`,
             "EXPORT_TIMEOUT"
           ));
-        }, timeoutMs);
+        }, Math.max(1e3, timeoutMs - (Date.now() - prepStarted)));
+        if (split) {
+          try {
+            onFields(split.fields);
+          } catch (err) {
+            fail(err);
+            return;
+          }
+          runParallel(split, () => finished).then((r) => {
+            if (finished) return;
+            if (r && r.capped) capped = true;
+            finished = true;
+            end();
+          }, fail);
+          return;
+        }
+        c.cindyAbort = fail;
         const q = c.query({ sql, values: bound, timeout: timeoutMs, rowsAsArray: true });
         q.on("fields", (f) => {
           if (finished || fields.length) return;
-          fields = Array.isArray(f) ? f : [];
-          encSet = new Set(fields.map((x, i) => ruleMatches(conn.encrypted, conn, x.schema, x.orgTable, x.orgName) ? i : -1).filter((i) => i >= 0));
-          if (encSet.size && !crypt.cipher && mode !== "cipher") {
-            fail(new UserError('\u7ED3\u679C\u91CC\u6709\u52A0\u5BC6\u5B57\u6BB5\uFF0C\u4F46\u8FD8\u6CA1\u6709\u4FDD\u5B58\u5B57\u6BB5\u89E3\u5BC6\u5BC6\u94A5\u3002\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u4FDD\u5B58\uFF0C\u6216\u7528 encrypted_fields:"cipher" \u4FDD\u6301\u5BC6\u6587\u5BFC\u51FA\u3002', "NOT_CONFIGURED"));
-            return;
+          try {
+            onFields(f);
+          } catch (err) {
+            fail(err);
           }
-          dateSet = new Set(fields.map((x, i) => DATETIME_TYPES.has(x.columnType) ? i : -1).filter((i) => i >= 0));
-          const names = dedupeNames(fields.map((x) => x.name));
-          if (parquet) {
-            kinds = fields.map((x, i) => parquetKind(x, encSet.has(i)));
-            try {
-              sink = createParquetSink(claimed.fd, names, kinds);
-            } catch (err) {
-              fail(err);
-            }
-            return;
-          }
-          out.write(names.map((n) => csvField(n, excelSafe)).join(",") + "\n");
         });
         q.on("result", (row) => {
           if (finished || !Array.isArray(row) || row.length !== fields.length) return;
-          if (job.rows >= EXPORT_MAX_ROWS) {
+          let r;
+          try {
+            r = onRow(row);
+          } catch (err) {
+            fail(err);
+            return;
+          }
+          if (r === "cap") {
             capped = true;
             finished = true;
-            closeQuietly(c);
+            closeHard(c);
             end();
             return;
           }
-          for (const i of encSet) {
-            if (mode === "cipher" || row[i] === null || row[i] === void 0) continue;
-            const d = crypt.cipher.decrypt(row[i]);
-            if (!d.ok) {
-              row[i] = "[\u89E3\u5BC6\u5931\u8D25]";
-              failures++;
-              continue;
-            }
-            row[i] = mode === "masked" && d.value ? maskSample(d.value) : d.value;
-          }
-          for (const i of dateSet) {
-            if (typeof row[i] === "string" && row[i].startsWith("0000-00-00")) row[i] = null;
-          }
-          job.rows++;
-          if (parquet) {
-            try {
-              if (sink.push(row)) {
-                c.pause();
-                setImmediate(() => {
-                  if (!finished) c.resume();
-                });
-              }
-            } catch (err) {
-              fail(err);
-            }
-            return;
-          }
-          if (!out.write(row.map((v) => csvField(v, excelSafe)).join(",") + "\n")) {
+          if (r === "yield") {
+            c.pause();
+            setImmediate(() => {
+              if (!finished) c.resume();
+            });
+          } else if (r === "drain") {
             c.pause();
             out.once("drain", () => {
               if (!finished) c.resume();
@@ -28036,9 +28827,11 @@ function startBackgroundExport(job, ctx) {
         if (columns.some((col, i) => DECIMAL_TYPES.has(fields[i].columnType) && !col.encrypted)) notes.push("DECIMAL \u5217\u6309\u6587\u672C\u4FDD\u5B58\u4EE5\u4FDD\u8BC1\u7CBE\u786E\uFF0C\u8BA1\u7B97\u524D\u7528 pd.to_numeric \u6216 decimal.Decimal \u8F6C\u6362\u3002");
       } else {
         notes.push("NULL \u548C\u7A7A\u5B57\u7B26\u4E32\u5728\u6587\u4EF6\u91CC\u90FD\u662F\u7A7A\u503C\uFF0C\u8BFB\u5165\u540E\u90FD\u662F NaN\uFF1B\u96F6\u65E5\u671F 0000-00-00 \u5199\u6210\u4E86\u7A7A\u503C\u3002");
+        if (gzip) notes.push("\u6587\u4EF6\u662F gzip \u538B\u7F29\u7684 CSV\uFF0Cpandas \u6309\u6269\u5C55\u540D\u81EA\u52A8\u89E3\u538B\uFF0C\u547D\u4EE4\u884C\u53EF\u7528 gunzip \u89E3\u5F00\u3002");
       }
       if (excelSafe) notes.push("Excel \u6A21\u5F0F\u4E0B\u4EE5 = + - @ \u5F00\u5934\u7684\u503C\u524D\u9762\u52A0\u4E86\u5355\u5F15\u53F7\uFF0C\u9632\u6B62\u88AB\u5F53\u6210\u516C\u5F0F\u3002");
       if (encSet.size && mode === "plain") notes.push("\u6587\u4EF6\u91CC\u52A0\u5BC6\u5B57\u6BB5\u662F\u660E\u6587\uFF0C\u7528\u5B8C\u8BF7\u5220\u9664\uFF0C\u4E0D\u8981\u5916\u4F20\u3002");
+      notes.push(...notesExtra);
       job.finishedAt = Date.now();
       const elapsedSeconds = Math.max(0, Math.round((job.finishedAt - job.startedAt) / 1e3));
       job.status = "completed";
@@ -28046,11 +28839,14 @@ function startBackgroundExport(job, ctx) {
         kind: "export",
         job_id: job.id,
         format,
+        gzip: gzip || void 0,
         file: rel,
         absolutePath: target.full,
         rows: job.rows,
         bytes: fs2.statSync(target.full).size,
         elapsedSeconds,
+        compress: ctx.compress || void 0,
+        parallel: parallelInfo || void 0,
         columns,
         encryptedFields: encSet.size ? mode : void 0,
         pandas: `import pandas as pd
@@ -28081,7 +28877,7 @@ df = ${snippet}`,
       clearInterval(ticker);
       abortQuery = null;
       activeTempPaths.delete(claimed.tmp);
-      closeQuietly(c);
+      closeAll();
       job.settled = true;
       wakeJobWaiters(job);
     }
@@ -28099,10 +28895,26 @@ async function exportCsv(request) {
   const timeoutMinutes = readTimeoutMinutes(p);
   const timeoutMs = timeoutMinutes * 60 * 1e3;
   const mode = ["plain", "masked", "cipher"].includes(p.encryptedMode) ? p.encryptedMode : "plain";
-  const format = p.format === void 0 || p.format === null || p.format === "" ? p.bom === true ? "csv" : "parquet" : p.format;
+  const gzip = p.gzip === true;
+  const format = p.format === void 0 || p.format === null || p.format === "" ? p.bom === true || gzip ? "csv" : "parquet" : p.format;
   if (format !== "csv" && format !== "parquet") throw new UserError("format \u53EA\u80FD\u662F csv \u6216 parquet\u3002");
   const parquet = format === "parquet";
   const excelSafe = !parquet && p.bom === true;
+  if (gzip && parquet) throw new UserError("gzip \u53EA\u7528\u4E8E CSV\uFF1BParquet \u6587\u4EF6\u672C\u8EAB\u5DF2\u7ECF\u538B\u7F29\u8FC7\uFF0C\u4E0D\u9700\u8981\u518D gzip\u3002");
+  if (gzip && excelSafe) throw new UserError("Excel \u4E0D\u80FD\u76F4\u63A5\u6253\u5F00 .csv.gz \u6587\u4EF6\uFF1B\u8981\u7ED9 Excel \u7528\u8BF7\u53BB\u6389 gzip\uFF0C\u53EA\u7ED9 pandas \u7528\u8BF7\u53BB\u6389 excel_bom\u3002");
+  let compress = p.compress === void 0 || p.compress === null ? DEFAULT_EXPORT_COMPRESS : p.compress === true;
+  const splitBy = typeof p.splitBy === "string" ? p.splitBy.trim().replace(/^`|`$/g, "") : "";
+  let parallel = null;
+  if (p.parallel !== void 0 && p.parallel !== null && p.parallel !== "") {
+    parallel = Number(p.parallel);
+    if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_EXPORT_PARALLEL) {
+      throw new UserError(`parallel \u5FC5\u987B\u662F 1\u2013${MAX_EXPORT_PARALLEL} \u4E4B\u95F4\u7684\u6574\u6570\u3002`);
+    }
+  } else if (splitBy) {
+    parallel = DEFAULT_SPLIT_PARALLEL;
+  }
+  let splitColumn = splitBy;
+  let autoChosen = false;
   const workdir = typeof p.workdir === "string" ? p.workdir : "";
   if (!workdir || !path.isAbsolute(workdir) || !fs2.existsSync(workdir)) {
     throw new UserError("\u62FF\u4E0D\u5230\u5F53\u524D\u4EFB\u52A1\u7684\u672C\u5730\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u65E0\u6CD5\u5BFC\u51FA\u6587\u4EF6\u3002", "NO_WORKDIR");
@@ -28119,26 +28931,91 @@ async function exportCsv(request) {
   let c = null;
   let claimed = null;
   let handedOff = false;
+  const extraConns = [];
+  const notes = [];
   if (exportId) {
     pendingExportAborts.set(exportId, () => {
       cancelled = true;
-      closeQuietly(c);
+      closeHard(c);
+      for (const x of extraConns) closeHard(x);
     });
   }
   const checkCancelled = () => {
     if (cancelled) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
   };
   try {
-    c = await openConnection(conn, password);
+    try {
+      c = await openConnection(conn, password, { compress });
+    } catch (err) {
+      const protocolError = err && /^(PROTOCOL_|ER_NET_|ER_HANDSHAKE_|Z_|ECONNRESET$|EPIPE$)/.test(String(err.code || ""));
+      if (!compress || cancelled || !protocolError) throw err;
+      compress = false;
+      notes.push("\u8FD9\u4E2A\u8FDE\u63A5\u4E0D\u652F\u6301\u7F51\u7EDC\u538B\u7F29\uFF0C\u5DF2\u6539\u4E3A\u4E0D\u538B\u7F29\u4F20\u8F93\u3002");
+      c = await openConnection(conn, password);
+    }
+    if (compress && !(c.config && c.config.compress)) {
+      compress = false;
+      notes.push("\u6570\u636E\u5E93\u4E0D\u652F\u6301\u7F51\u7EDC\u538B\u7F29\uFF0C\u5DF2\u6309\u4E0D\u538B\u7F29\u4F20\u8F93\u3002");
+    }
     checkCancelled();
     await normalizeSqlMode(c);
     checkCancelled();
     const crypt = await prepareCrypt(c, conn, request, encIdx.length > 0) || { rules: conn.encrypted, cipher: null };
     const bound = encIdx.length ? applyEncryptParams(values, encIdx, crypt.cipher) : values;
     checkCancelled();
+    if (!splitColumn && (parallel === null || parallel > 1)) {
+      let auto;
+      try {
+        await runSimple(c, "START TRANSACTION READ ONLY");
+        try {
+          auto = await autoSplit(c, sql, bound, parallel === null);
+        } finally {
+          try {
+            await runSimple(c, "ROLLBACK");
+          } catch {
+          }
+        }
+      } catch (err) {
+        if (cancelled) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
+        auto = { reason: "\u81EA\u52A8\u5224\u65AD\u5931\u8D25" };
+      }
+      checkCancelled();
+      if (auto.column) {
+        splitColumn = auto.column;
+        autoChosen = parallel === null;
+        if (parallel === null) parallel = DEFAULT_SPLIT_PARALLEL;
+      } else {
+        if (parallel !== null) notes.push(`\u6CA1\u6709\u5206\u6BB5\u5E76\u884C\uFF1A${auto.reason}\uFF0C\u5DF2\u6539\u7528\u5355\u4E2A\u8FDE\u63A5\u5BFC\u51FA\u3002`);
+        else if (!auto.small) notes.push(`\u672A\u81EA\u52A8\u5E76\u884C\uFF1A${auto.reason}\u3002`);
+        parallel = 1;
+      }
+    }
+    if (parallel === null) parallel = 1;
+    if (parallel > 1) {
+      const opened = await Promise.allSettled(Array.from({ length: parallel - 1 }, async () => {
+        const x = await openConnection(conn, password, { compress });
+        try {
+          await normalizeSqlMode(x);
+        } catch (err) {
+          closeQuietly(x);
+          throw err;
+        }
+        if (cancelled) {
+          closeQuietly(x);
+          throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
+        }
+        extraConns.push(x);
+        return x;
+      }));
+      checkCancelled();
+      if (opened.some((r) => r.status === "rejected")) {
+        notes.push(`\u53EA\u5EFA\u7ACB\u4E86 ${extraConns.length + 1} \u4E2A\u8FDE\u63A5\uFF08\u8BF7\u6C42 ${parallel} \u4E2A\uFF0C\u53EF\u80FD\u8D85\u8FC7\u4E86\u6570\u636E\u5E93\u7684\u8FDE\u63A5\u6570\u9650\u5236\uFF09\u3002`);
+      }
+    }
+    checkCancelled();
     const dir = ensureExportDir(workdir);
     const base = safeFileName(p.fileName);
-    claimed = claimTemp(dir, base, format);
+    claimed = claimTemp(dir, base, gzip ? "csv.gz" : format);
     const jobId = "exp_" + nodeCrypto.randomBytes(6).toString("hex");
     const job = {
       id: jobId,
@@ -28177,7 +29054,13 @@ async function exportCsv(request) {
       dir,
       base,
       claimed,
-      timeoutMs
+      timeoutMs,
+      gzip,
+      compress,
+      extraConns,
+      splitBy: parallel > 1 ? splitColumn : "",
+      autoChosen,
+      notes
     });
     await waitJob(job, waitSeconds * 1e3, exportId);
     if (job.status === "completed") {
@@ -28200,6 +29083,7 @@ async function exportCsv(request) {
         }
       }
       closeQuietly(c);
+      for (const x of extraConns) closeQuietly(x);
     }
     if (cancelled) throw new UserError("\u5BFC\u51FA\u5DF2\u53D6\u6D88\uFF0C\u672A\u751F\u6210\u6587\u4EF6\u3002", "EXPORT_CANCELLED");
     throw friendlyError(err, conn, "read");
